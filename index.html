@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SlingshotPDF — Gamified PDF to Word Converter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Minimal Top Header -->
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+          <path
+            d="M7 21V13L4 5M17 21V13L20 5"
+            stroke="#8B949E"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <circle cx="12" cy="8" r="3.5" fill="#DA3633" />
+        </svg>
+      </div>
+      <h1 class="app-title">Slingshot<span>PDF</span></h1>
+    </div>
+  </header>
+
+  <!-- Full-Viewport HTML5 Canvas Game Arena -->
+  <main class="arena-container" id="arenaContainer">
+    <canvas
+      id="gameCanvas"
+      tabindex="0"
+      aria-label="SlingshotPDF game arena. Click or drop a PDF onto the Insert PDF platform on the left, then drag back from the PDF icon to aim and launch into the Document .DOCX crate on the right."
+    ></canvas>
+
+    <!-- Hidden File Input for Click-to-Upload -->
+    <input
+      type="file"
+      id="pdfFileInput"
+      accept=".pdf,application/pdf"
+      class="sr-only"
+      aria-label="Upload PDF file"
+    />
+
+    <!-- Screen Reader Status Region -->
+    <div id="srStatus" class="sr-only" aria-live="polite"></div>
+
+    <!-- Target Box Floating Overlay (anchored directly over the target box in canvas) -->
+    <div id="targetOverlay" class="target-overlay hidden" aria-live="polite">
+      <button id="downloadDocxBtn" class="download-docx-btn" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="M12 3V15M12 15L7 10M12 15L17 10M4 19H20"
+            stroke="currentColor"
+            stroke-width="2.3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span>Download .docx</span>
+      </button>
+    </div>
+
+    <!-- Daytime Miss Notification Pill -->
+    <div id="missToast" class="miss-toast hidden" role="status" aria-live="polite">
+      <span class="miss-toast-dot" aria-hidden="true"></span>
+      <span>Missed &mdash; Reloading PDF...</span>
+    </div>
+
+    <!-- Non-blocking Toast Banner for Validation / Errors -->
+    <div id="toastMessage" class="toast-message hidden" role="status"></div>
+
+    <!-- Frosted Bottom-Center Attribution Pill -->
+    <div class="footer-pill" aria-label="Copyright 2026 Nikhil Raut">&copy; 2026 Nikhil Raut</div>
+  </main>
+
+  <!-- Client-Side PDF.js & docx Libraries (CDN) -->
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docx@9/dist/index.iife.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
