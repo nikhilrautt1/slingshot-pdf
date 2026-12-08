@@ -1,53 +1,109 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>SlingshotPDF — Gamified PDF to Word Converter</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap"
-    rel="stylesheet"
-  />
+    rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 </head>
+
 <body>
   <!-- Minimal Top Header -->
   <header class="app-header">
     <div class="brand">
       <div class="brand-icon" aria-hidden="true">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-          <path
-            d="M7 21V13L4 5M17 21V13L20 5"
-            stroke="#8B949E"
-            stroke-width="2.2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
+          <path d="M7 21V13L4 5M17 21V13L20 5" stroke="#8B949E" stroke-width="2.2" stroke-linecap="round"
+            stroke-linejoin="round" />
           <circle cx="12" cy="8" r="3.5" fill="#DA3633" />
         </svg>
       </div>
       <h1 class="app-title">Slingshot<span>PDF</span></h1>
     </div>
+    <div id="scoreHud" class="score-hud" title="Your Personal Score">
+      <span class="score-item">Score: <strong id="totalScoreText">0</strong></span>
+    </div>
+    <div class="mode-toggle mode-pills" role="group" aria-label="Conversion mode">
+      <button type="button" id="btnWordMode" class="pill-btn active" data-mode="word-mode"
+        title="Click to select; click again to reverse direction">
+        <span class="pill-dir-text">PDF &rarr; Word</span>
+        <span class="pill-swap-badge" aria-hidden="true">&#8644;</span>
+      </button>
+      <button type="button" id="btnPptMode" class="pill-btn" data-mode="ppt-mode"
+        title="Click to select; click again to reverse direction">
+        <span class="pill-dir-text">PDF &rarr; PPT</span>
+        <span class="pill-swap-badge" aria-hidden="true">&#8644;</span>
+      </button>
+      <button type="button" id="btnCompressPdf" class="pill-btn" data-mode="compress-pdf">Compress PDF</button>
+      <button type="button" id="btnImgMode" class="pill-btn" data-category="img"
+        title="Click to select; click again to reverse direction">
+        <span class="pill-dir-text">PDF &rarr; IMG</span>
+        <span class="pill-swap-badge" aria-hidden="true">&#8644;</span>
+      </button>
+      <button type="button" id="btnMergePdf" class="pill-btn" data-mode="merge-pdf">Merge PDF</button>
+    </div>
+    <div class="header-utility-btns">
+      <button type="button" id="btnMuteToggle" class="mute-btn" title="Toggle Sound Effects"
+        aria-label="Toggle Sound Effects" aria-pressed="false">
+        <svg id="iconSoundOn" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+        </svg>
+        <svg id="iconSoundOff" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="display: none;" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <line x1="23" y1="9" x2="17" y2="15"></line>
+          <line x1="17" y1="9" x2="23" y2="15"></line>
+        </svg>
+      </button>
+      <button type="button" id="btnThemeToggle" class="theme-btn" title="Switch Day / Starry Night Sky"
+        aria-label="Switch Day or Starry Night Sky" aria-pressed="false">
+        <svg id="iconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+        <svg id="iconSun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="display: none;" aria-hidden="true">
+          <circle cx="12" cy="12" r="5"></circle>
+          <line x1="12" y1="1" x2="12" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="23"></line>
+          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+          <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+          <line x1="1" y1="12" x2="3" y2="12"></line>
+          <line x1="21" y1="12" x2="23" y2="12"></line>
+          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+          <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+        </svg>
+      </button>
+    </div>
   </header>
 
   <!-- Full-Viewport HTML5 Canvas Game Arena -->
   <main class="arena-container" id="arenaContainer">
-    <canvas
-      id="gameCanvas"
-      tabindex="0"
-      aria-label="SlingshotPDF game arena. Click or drop a PDF onto the Insert PDF platform on the left, then drag back from the PDF icon to aim and launch into the Document .DOCX crate on the right."
-    ></canvas>
+    <!-- Floating Size-of-File Slider Card (visible only in Compress PDF mode) -->
+    <div id="compressionSettings" class="compress-slider-card" style="display: none;">
+      <div class="compress-card-header">
+        <span class="compress-ring-icon" aria-hidden="true"></span>
+        <span id="compressSizeLabel" class="compress-size-title">Size of file: <strong
+            id="compressPercentText">60%</strong></span>
+      </div>
+      <input type="range" id="compressRangeSlider" class="compress-range" min="20" max="95" value="60" step="5"
+        aria-label="Size of file" />
+    </div>
+
+    <canvas id="gameCanvas" tabindex="0"
+      aria-label="SlingshotPDF game arena. Click or drop a PDF onto the Insert PDF platform on the left, then drag back from the PDF icon to aim and launch into the Document .DOCX crate on the right."></canvas>
 
     <!-- Hidden File Input for Click-to-Upload -->
-    <input
-      type="file"
-      id="pdfFileInput"
-      accept=".pdf,application/pdf"
-      class="sr-only"
-      aria-label="Upload PDF file"
-    />
+    <input type="file" id="pdfFileInput" accept=".pdf,application/pdf" class="sr-only" aria-label="Upload PDF file" />
 
     <!-- Screen Reader Status Region -->
     <div id="srStatus" class="sr-only" aria-live="polite"></div>
@@ -56,15 +112,10 @@
     <div id="targetOverlay" class="target-overlay hidden" aria-live="polite">
       <button id="downloadDocxBtn" class="download-docx-btn" type="button">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path
-            d="M12 3V15M12 15L7 10M12 15L17 10M4 19H20"
-            stroke="currentColor"
-            stroke-width="2.3"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
+          <path d="M12 3V15M12 15L7 10M12 15L17 10M4 19H20" stroke="currentColor" stroke-width="2.3"
+            stroke-linecap="round" stroke-linejoin="round" />
         </svg>
-        <span>Download .docx</span>
+        <span id="downloadBtnLabel">Download .docx</span>
       </button>
     </div>
 
@@ -74,16 +125,24 @@
       <span>Missed &mdash; Reloading PDF...</span>
     </div>
 
-    <!-- Non-blocking Toast Banner for Validation / Errors -->
-    <div id="toastMessage" class="toast-message hidden" role="status"></div>
+    <!-- Fixed Floating Status Pill -->
+    <div id="bottomHud" class="bottom-hud" aria-live="polite">
+      <div id="toastMessage" class="toast-message info hint" role="status">Step 1: Click or drop a file on the left platform</div>
+    </div>
 
     <!-- Frosted Bottom-Center Attribution Pill -->
     <div class="footer-pill" aria-label="Copyright 2026 Nikhil Raut">&copy; 2026 Nikhil Raut</div>
   </main>
 
-  <!-- Client-Side PDF.js & docx Libraries (CDN) -->
+  <!-- Client-Side PDF.js, docx, Mammoth, jsPDF, PptxGenJS & JSZip Libraries (CDN) -->
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/docx@9/dist/index.iife.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/gitbrent/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
   <script src="game.js"></script>
 </body>
+
 </html>

@@ -42,7 +42,7 @@
     POWER_MULTIPLIER: 9.4,         // Base launch velocity per px of slingshot pullback
     REFERENCE_WIDTH: 1280,         // Viewport width baseline for responsive velocity scaling
     MAX_PULL_DISTANCE: 150,        // Maximum elastic pullback radius from anchor (px)
-    MIN_PULL_DISTANCE: 16,         // Minimum pullback needed to launch; releases below this cancel
+    MIN_PULL_DISTANCE: 30,         // Minimum pullback needed to launch; releases below this cancel
     FIXED_TIMESTEP: 1 / 120,       // Deterministic simulation substep (seconds)
     MAX_FRAME_DT: 0.05,            // Clamp frame delta to avoid physics spikes on tab switch
     ANGULAR_SPIN_FACTOR: 0.0085,   // Projectile spin rate multiplier (rad/s per px/s of speed)
@@ -65,7 +65,7 @@
     TARGET_TOP_BUFFER: 66,         // Clearance below top edge for downward arrow
     TARGET_BOTTOM_BUFFER: 42,      // Clearance above arena floor
     MIN_CONVERSION_ANIM_MS: 950,   // Minimum "Converting..." animation duration for polish
-    MISS_RELOAD_DELAY_MS: 1200,    // Time before missed PDF reloads into launcher hand
+    MISS_RELOAD_DELAY_MS: 1000,    // Time before missed PDF reloads into launcher hand
   };
 
   const GAME_STATES = {
@@ -89,9 +89,55 @@
   const pdfFileInput = document.getElementById("pdfFileInput");
   const targetOverlay = document.getElementById("targetOverlay");
   const downloadDocxBtn = document.getElementById("downloadDocxBtn");
+  const downloadBtnLabel = document.getElementById("downloadBtnLabel");
+  const btnWordMode = document.getElementById("btnWordMode");
+  const btnPptMode = document.getElementById("btnPptMode");
+  const btnCompressPdf = document.getElementById("btnCompressPdf");
+  const btnImgMode = document.getElementById("btnImgMode");
+  const btnMergePdf = document.getElementById("btnMergePdf");
+  const btnMuteToggle = document.getElementById("btnMuteToggle");
+  const iconSoundOn = document.getElementById("iconSoundOn");
+  const iconSoundOff = document.getElementById("iconSoundOff");
+  const btnThemeToggle = document.getElementById("btnThemeToggle");
+  const iconMoon = document.getElementById("iconMoon");
+  const iconSun = document.getElementById("iconSun");
+  const scoreHud = document.getElementById("scoreHud");
+  const totalScoreText = document.getElementById("totalScoreText");
+  const compressionSettings = document.getElementById("compressionSettings");
+  const compressRangeSlider = document.getElementById("compressRangeSlider");
+  const compressPercentText = document.getElementById("compressPercentText");
+  const bottomHud = document.getElementById("bottomHud");
   const toastMessage = document.getElementById("toastMessage");
   const missToast = document.getElementById("missToast");
   const srStatus = document.getElementById("srStatus");
+
+  let wordReversed = false;
+  let pptReversed = false;
+  let imgReversed = false;
+  let currentMode = "pdf-to-docx";
+  let compressTargetPercent = 60;
+  let flightGenerationId = 0;
+
+  const SCORE_STORAGE_KEY = "slingshotpdf_score";
+  let initialTotalScore = 0;
+  try {
+    const rawScore = window.localStorage && window.localStorage.getItem(SCORE_STORAGE_KEY);
+    const parsedScore = Number.parseInt(rawScore || "0", 10);
+    if (Number.isFinite(parsedScore) && parsedScore > 0) {
+      initialTotalScore = parsedScore;
+    }
+  } catch (_) {
+    initialTotalScore = 0;
+  }
+
+  const THEME_STORAGE_KEY = "slingshotpdf_theme";
+  let initialNightSky = false;
+  try {
+    initialNightSky =
+      window.localStorage && window.localStorage.getItem(THEME_STORAGE_KEY) === "night";
+  } catch (_) {
+    initialNightSky = false;
+  }
 
   if (window.pdfjsLib) {
     window.pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -102,14 +148,38 @@
   const bgImg = new Image();
   bgImg.src = "84cf01438a4a.jpg";
 
+  // Custom Word, PDF, PowerPoint & Compress logo images
+  const pptLogoImg = new Image();
+  pptLogoImg.src = "./ppt-logo.png";
+
+  const wordLogoImg = new Image();
+  wordLogoImg.src = "./word-logo.png";
+
+  const pdfLogoImg = new Image();
+  pdfLogoImg.src = "./pdf-logo.png";
+
+  const compressLogoImg = new Image();
+  compressLogoImg.src = "./compress-logo.png";
+
   /* ============================================================================
    * 3. SUBTLE WEB AUDIO SYNTHESIZER
    * ============================================================================ */
 
   const SoundFX = (() => {
+    const MUTE_STORAGE_KEY = "slingshotpdf_muted";
     let audioCtx = null;
+    let muted = false;
+    let lastStretchTime = 0;
+    let lastStretchRatio = 0;
+
+    try {
+      muted = window.localStorage && window.localStorage.getItem(MUTE_STORAGE_KEY) === "true";
+    } catch (_) {
+      muted = false;
+    }
 
     function ensureContext() {
+      if (muted) return null;
       if (!audioCtx) {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return null;
@@ -121,6 +191,78 @@
       return audioCtx;
     }
 
+    function playUiClick() {
+      const ac = ensureContext();
+      if (!ac) return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(420, now + 0.045);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.032, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + 0.055);
+    }
+
+    function playLoad() {
+      const ac = ensureContext();
+      if (!ac) return;
+      const now = ac.currentTime;
+      [440, 659.25].forEach((freq, idx) => {
+        const t = now + idx * 0.055;
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.08, t + 0.08);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.045, t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+        osc.connect(gain);
+        gain.connect(ac.destination);
+        osc.start(t);
+        osc.stop(t + 0.12);
+      });
+    }
+
+    function playStretch(powerRatio = 0.3) {
+      const ac = ensureContext();
+      if (!ac) return;
+      const nowMs = performance.now();
+      if (nowMs - lastStretchTime < 85 && Math.abs(powerRatio - lastStretchRatio) < 0.08) {
+        return;
+      }
+      lastStretchTime = nowMs;
+      lastStretchRatio = powerRatio;
+
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      const filter = ac.createBiquadFilter();
+      const gain = ac.createGain();
+      osc.type = "triangle";
+      const baseFreq = 115 + powerRatio * 145;
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.linearRampToValueAtTime(baseFreq + 22, now + 0.045);
+
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(620, now);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.025, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + 0.06);
+    }
+
     function playLaunch(powerRatio = 0.6) {
       const ac = ensureContext();
       if (!ac) return;
@@ -129,18 +271,51 @@
       const osc = ac.createOscillator();
       const gain = ac.createGain();
       osc.type = "triangle";
-      const startFreq = 160 + powerRatio * 120;
+      const startFreq = 175 + powerRatio * 145;
       osc.frequency.setValueAtTime(startFreq, now);
-      osc.frequency.exponentialRampToValueAtTime(75, now + 0.14);
+      osc.frequency.exponentialRampToValueAtTime(75, now + 0.16);
 
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.075, now + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      gain.gain.linearRampToValueAtTime(0.08, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
 
       osc.connect(gain);
       gain.connect(ac.destination);
       osc.start(now);
-      osc.stop(now + 0.17);
+      osc.stop(now + 0.18);
+
+      // Subtle playful bird chirp shortly after release
+      const chirp = ac.createOscillator();
+      const chirpGain = ac.createGain();
+      chirp.type = "sine";
+      chirp.frequency.setValueAtTime(720, now + 0.03);
+      chirp.frequency.exponentialRampToValueAtTime(1180, now + 0.11);
+      chirpGain.gain.setValueAtTime(0.0001, now + 0.03);
+      chirpGain.gain.linearRampToValueAtTime(0.028, now + 0.05);
+      chirpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+      chirp.connect(chirpGain);
+      chirpGain.connect(ac.destination);
+      chirp.start(now + 0.03);
+      chirp.stop(now + 0.14);
+    }
+
+    function playPigPop() {
+      const ac = ensureContext();
+      if (!ac) return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(760, now + 0.045);
+      osc.frequency.exponentialRampToValueAtTime(220, now + 0.1);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + 0.12);
     }
 
     function playSuccessChime() {
@@ -243,9 +418,33 @@
       }
     }
 
+    function setMuted(val) {
+      muted = Boolean(val);
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(MUTE_STORAGE_KEY, String(muted));
+        }
+      } catch (_) { /* storage unavailable */ }
+      if (!muted) {
+        playUiClick();
+      }
+      return muted;
+    }
+
+    function toggleMute() {
+      return setMuted(!muted);
+    }
+
     return {
       unlock: ensureContext,
+      isMuted: () => muted,
+      setMuted,
+      toggleMute,
+      playUiClick,
+      playLoad,
+      playStretch,
       playLaunch,
+      playPigPop,
       playSuccessChime,
       playMiss,
       playShatter,
@@ -261,15 +460,21 @@
     width: window.innerWidth,
     height: window.innerHeight,
     dpr: Math.min(window.devicePixelRatio || 1, 2),
+    uiScale: 1,
+    isCompact: false,
 
     // File & conversion payload
     loadedPdf: null, // { name, bytes, numPages }
+    birdQueue: [],   // [{ file, name, bytes, numPages }] for merge-pdf
+    mergedCount: 0,  // Number of birds merged into target crate so far
+    imageQueue: [],  // [{ file, name, width, height, embedData, embedFormat }] for img-to-pdf
     convertedResult: null, // { blob, url, filename, pageCount, paragraphCount }
     conversionProgress: 0,
     conversionStatusText: "Converting...",
     conversionStartTime: 0,
     conversionError: null,
     hasDraggedOnce: false,
+    crateReaction: { shakeTimer: 0, stackTimer: 0 },
 
     // Arena geometry (recomputed on resize)
     launchpad: { x: 0, y: 0, width: 180, height: 48 },
@@ -318,6 +523,10 @@
     // Visual feedback
     particles: [],
     shockwaves: [],
+    scorePopups: [],
+    cameraShake: { timer: 0, duration: 0.38, intensity: 0 },
+    totalScore: initialTotalScore,
+    lastDoneMessage: "",
     grassBlades: [],
     grassFlowers: [],
     skyClouds: [],
@@ -328,10 +537,12 @@
     isFileDragOver: false,
     missReloadTimeoutId: null,
     toastTimeoutId: null,
+    activeFlightGenId: 0,
     lastFrameTime: performance.now(),
     physicsAccumulator: 0,
     blinkTimer: 0,
     isBlinking: false,
+    isNightSky: initialNightSky,
     stars: [],
   };
 
@@ -343,42 +554,166 @@
     return Math.max(min, Math.min(max, val));
   }
 
+  function syncScoreHudUI(animate = false) {
+    if (totalScoreText) {
+      totalScoreText.textContent = String(state.totalScore);
+    }
+    if (animate && scoreHud) {
+      scoreHud.classList.remove("pop");
+      void scoreHud.offsetWidth;
+      scoreHud.classList.add("pop");
+    }
+  }
+
+  function triggerCameraShake(intensity = 10, duration = 0.38) {
+    const currentMag = state.cameraShake.timer > 0
+      ? state.cameraShake.intensity * (state.cameraShake.timer / Math.max(0.01, state.cameraShake.duration))
+      : 0;
+    if (intensity >= currentMag) {
+      state.cameraShake = {
+        timer: duration,
+        duration,
+        intensity,
+      };
+    }
+  }
+
+  function addScore(points, x, y, label = "", color = "#FBBF24") {
+    if (points > 0) {
+      state.totalScore += points;
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(SCORE_STORAGE_KEY, String(state.totalScore));
+        }
+      } catch (_) { /* storage unavailable */ }
+      syncScoreHudUI(true);
+    }
+    if (points > 0 && typeof x === "number" && typeof y === "number") {
+      state.scorePopups.push({
+        x: clamp(x, 48, Math.max(80, state.width - 48)),
+        y: clamp(y, 82, Math.max(100, state.height - 60)),
+        vy: -56,
+        text: label ? `+${points} ${label}` : `+${points}`,
+        color,
+        life: 0,
+        maxLife: 1.05,
+      });
+    }
+  }
+
   function announce(message) {
     srStatus.textContent = message;
   }
 
+  const STEP_1_IDLE_HINT = "Step 1: Click or drop a file on the left platform";
+  const STEP_2_LOADED_HINT = "Step 2: Pull the bird backward and release to launch!";
+
+  function syncBottomHudVisibility() {
+    if (!bottomHud) return;
+    const toastHidden = !toastMessage || toastMessage.classList.contains("hidden");
+    bottomHud.classList.toggle("hidden", toastHidden);
+  }
+
+  function showDefaultHint() {
+    if (!toastMessage) return;
+    if (state.toastTimeoutId) {
+      clearTimeout(state.toastTimeoutId);
+      state.toastTimeoutId = null;
+    }
+    if (state.gameState === GAME_STATES.READY && state.loadedPdf) {
+      toastMessage.textContent = STEP_2_LOADED_HINT;
+      toastMessage.classList.remove("hidden", "hint");
+      toastMessage.classList.add("info");
+    } else if (state.gameState === GAME_STATES.CONVERTED && state.convertedResult) {
+      toastMessage.textContent =
+        state.lastDoneMessage || `Converted & Downloaded!`;
+      toastMessage.classList.remove("hidden", "hint");
+      toastMessage.classList.add("info");
+    } else {
+      toastMessage.textContent = STEP_1_IDLE_HINT;
+      toastMessage.classList.remove("hidden");
+      toastMessage.classList.add("info", "hint");
+    }
+    syncBottomHudVisibility();
+  }
+
+  function hideToast() {
+    showDefaultHint();
+  }
+
   function showToast(message, type = "error", durationMs = 3600) {
+    if (!toastMessage) return;
     toastMessage.textContent = message;
-    toastMessage.classList.remove("hidden", "info");
+    toastMessage.classList.remove("hidden", "info", "hint");
     if (type === "info") {
       toastMessage.classList.add("info");
     }
-    if (state.toastTimeoutId) clearTimeout(state.toastTimeoutId);
-    state.toastTimeoutId = setTimeout(() => {
-      toastMessage.classList.add("hidden");
-    }, durationMs);
+    syncBottomHudVisibility();
+    if (state.toastTimeoutId) {
+      clearTimeout(state.toastTimeoutId);
+      state.toastTimeoutId = null;
+    }
+    if (typeof durationMs === "number" && durationMs > 0) {
+      state.toastTimeoutId = setTimeout(() => {
+        state.toastTimeoutId = null;
+        showDefaultHint();
+      }, durationMs);
+    }
+  }
+
+  function sanitizeFilenameBase(name, extRegex) {
+    const stripped = String(name || "")
+      .replace(extRegex, "")
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, "_")
+      .replace(/^\.+/, "")
+      .trim();
+    return stripped || "converted-document";
+  }
+
+  function hasMagicBytes(arrayBuffer, expectedBytes) {
+    if (!arrayBuffer || arrayBuffer.byteLength < expectedBytes.length) return false;
+    const view = new Uint8Array(arrayBuffer, 0, expectedBytes.length);
+    for (let i = 0; i < expectedBytes.length; i++) {
+      if (view[i] !== expectedBytes[i]) return false;
+    }
+    return true;
   }
 
   /**
-   * Scales maximum pullback radius proportionally on smaller mobile screens
-   * so a short thumb drag still feels responsive and comfortable.
+   * Clamps slingshot pullback radius proportionally by uiScale and slingshot
+   * anchor clearance so narrow mobile screens reach 100% power inside viewport.
    */
   function getEffectiveMaxPull() {
-    return clamp(
-      PHYSICS.MAX_PULL_DISTANCE * (state.width / PHYSICS.REFERENCE_WIDTH),
-      72,
-      PHYSICS.MAX_PULL_DISTANCE
-    );
+    const uiScale =
+      state.uiScale || Math.max(0.58, Math.min(1, state.width / 1150));
+    const anchorX =
+      state.slingshotAnchor && state.slingshotAnchor.x
+        ? state.slingshotAnchor.x
+        : 150;
+    return Math.max(36, Math.min(115 * uiScale, anchorX - 18));
   }
 
   /**
-   * Scales launch velocity multiplier with canvas width and effective max pull
-   * so targets on mobile, tablet, and desktop are all comfortably reachable.
+   * Scales launch velocity multiplier with horizontal span ratio and max pull
+   * so shots reach the right target crate cleanly from 375px phones to 1920px+ monitors.
    */
   function getEffectivePowerMultiplier() {
     const maxPull = getEffectiveMaxPull();
-    const targetMaxSpeed = Math.sqrt(1.55 * state.width * PHYSICS.GRAVITY);
+    const fortCenterX =
+      state.targetBox && state.targetBox.width
+        ? state.targetBox.x + state.targetBox.width / 2
+        : state.width * 0.8;
+    const anchorX =
+      state.slingshotAnchor && state.slingshotAnchor.x
+        ? state.slingshotAnchor.x
+        : 150;
+    const spanRatio = Math.max(0.2, (fortCenterX - anchorX) / 820);
+    const targetMaxSpeed = Math.sqrt(1.58 * (820 * spanRatio) * PHYSICS.GRAVITY);
     return targetMaxSpeed / maxPull;
+  }
+
+  function getEffectiveProjectileRadius() {
+    return HITBOX.PROJECTILE_RADIUS * (state.uiScale || 1);
   }
 
   /**
@@ -391,14 +726,14 @@
       name: "Two-Story Wood & Stone Tower",
       build(bx, by, bw, bh, s) {
         const blocks = [
-          // Ice beams protecting the base in front of the box
-          { x: bx - 32 * s, y: by + bh - 82 * s, w: 15 * s, h: 82 * s, material: "ice", shape: "rect" },
-          { x: bx - 54 * s, y: by + bh - 62 * s, w: 15 * s, h: 62 * s, material: "ice", shape: "rect" },
-          { x: bx - 58 * s, y: by + bh - 76 * s, w: 46 * s, h: 14 * s, material: "ice", shape: "rect" },
-          // Lower wooden pillars flanking the target box
-          { x: bx - 14 * s, y: by - 14 * s, w: 16 * s, h: bh + 14 * s, material: "wood", shape: "rect" },
-          { x: bx + bw - 2 * s, y: by - 14 * s, w: 16 * s, h: bh + 14 * s, material: "wood", shape: "rect" },
-          // Middle horizontal wooden platform
+          // Left porch ice beams strictly left of target card frame
+          { x: bx - 36 * s, y: by + bh - 82 * s, w: 15 * s, h: 82 * s, material: "ice", shape: "rect" },
+          { x: bx - 58 * s, y: by + bh - 62 * s, w: 15 * s, h: 62 * s, material: "ice", shape: "rect" },
+          { x: bx - 62 * s, y: by + bh - 76 * s, w: 45 * s, h: 14 * s, material: "ice", shape: "rect" },
+          // Lower wooden pillars strictly flanking the outside of the target crate
+          { x: bx - 18 * s, y: by - 14 * s, w: 15 * s, h: bh + 14 * s, material: "wood", shape: "rect" },
+          { x: bx + bw + 3 * s, y: by - 14 * s, w: 15 * s, h: bh + 14 * s, material: "wood", shape: "rect" },
+          // Middle horizontal wooden roof beam strictly above target card top
           { x: bx - 22 * s, y: by - 28 * s, w: bw + 44 * s, h: 14 * s, material: "wood", shape: "rect" },
           // Upper story frame + stacked horizontal wooden planks
           { x: bx + 6 * s, y: by - 88 * s, w: 16 * s, h: 60 * s, material: "wood", shape: "rect" },
@@ -420,24 +755,23 @@
       name: "Wide Wooden Castle",
       build(bx, by, bw, bh, s) {
         const blocks = [
-          // Left bay outer & center pillars + right bay outer pillar
-          { x: bx - 88 * s, y: by + bh - 106 * s, w: 18 * s, h: 106 * s, material: "wood", shape: "rect" },
-          { x: bx - 20 * s, y: by + bh - 106 * s, w: 18 * s, h: 106 * s, material: "wood", shape: "rect" },
-          { x: bx + bw + 2 * s, y: by + bh - 106 * s, w: 18 * s, h: 106 * s, material: "wood", shape: "rect" },
-          // Ice shield in front of the left arch
+          // Left bay outer & center pillars + right bay outer pillar cleanly outside the crate
+          { x: bx - 90 * s, y: by - 10 * s, w: 18 * s, h: bh + 10 * s, material: "wood", shape: "rect" },
+          { x: bx - 21 * s, y: by - 10 * s, w: 18 * s, h: bh + 10 * s, material: "wood", shape: "rect" },
+          { x: bx + bw + 3 * s, y: by - 10 * s, w: 18 * s, h: bh + 10 * s, material: "wood", shape: "rect" },
+          // Ice shield in front of the left porch bay (porchRightX <= cardOuterLeftX)
           { x: bx - 108 * s, y: by + bh - 64 * s, w: 14 * s, h: 64 * s, material: "ice", shape: "rect" },
-          // Castle crossbeam roof spanning both bays
-          { x: bx - 94 * s, y: by + bh - 122 * s, w: bw + 118 * s, h: 16 * s, material: "wood", shape: "rect" },
-          { x: bx - 16 * s, y: by - 16 * s, w: bw + 32 * s, h: 14 * s, material: "wood", shape: "rect" },
-          // Battlement blocks along the roof
-          { x: bx - 88 * s, y: by + bh - 148 * s, w: 26 * s, h: 26 * s, material: "stone", shape: "rect" },
-          { x: bx - 34 * s, y: by + bh - 148 * s, w: 26 * s, h: 26 * s, material: "wood", shape: "rect" },
-          { x: bx + bw * 0.45, y: by + bh - 148 * s, w: 28 * s, h: 26 * s, material: "stone", shape: "rect" },
-          { x: bx + bw - 6 * s, y: by + bh - 148 * s, w: 26 * s, h: 26 * s, material: "wood", shape: "rect" },
+          // Single continuous castle roof crossbeam cleanly above box.y (beamBottomY = by - 10*s <= by - 4)
+          { x: bx - 94 * s, y: by - 25 * s, w: bw + 118 * s, h: 15 * s, material: "wood", shape: "rect" },
+          // Battlement blocks along the roof cleanly above the roof beam
+          { x: bx - 88 * s, y: by - 51 * s, w: 26 * s, h: 26 * s, material: "stone", shape: "rect" },
+          { x: bx - 34 * s, y: by - 51 * s, w: 26 * s, h: 26 * s, material: "wood", shape: "rect" },
+          { x: bx + bw * 0.45, y: by - 51 * s, w: 28 * s, h: 26 * s, material: "stone", shape: "rect" },
+          { x: bx + bw - 6 * s, y: by - 51 * s, w: 26 * s, h: 26 * s, material: "wood", shape: "rect" },
         ];
         const pigs = [
           { x: bx - 54 * s, y: by + bh - 14 * s, r: 14 * s },
-          { x: bx + bw * 0.25, y: by - 30 * s, r: 12 * s },
+          { x: bx + bw * 0.25, y: by - 37 * s, r: 12 * s },
         ];
         return { blocks, pigs };
       },
@@ -446,24 +780,24 @@
       name: "Tall Glass & Wood Spire",
       build(bx, by, bw, bh, s) {
         const blocks = [
-          // Stepped wooden base platform beneath the target & spire
-          { x: bx - 32 * s, y: by + bh, w: bw + 64 * s, h: 15 * s, material: "wood", shape: "rect" },
-          { x: bx - 50 * s, y: by + bh + 15 * s, w: bw + 100 * s, h: 15 * s, material: "stone", shape: "rect" },
-          // Twin vertical blue ice columns framing the front/center bay
-          { x: bx - 22 * s, y: by + bh - 98 * s, w: 18 * s, h: 98 * s, material: "ice", shape: "rect" },
+          // Stepped wooden & stone base platform cleanly beneath the crate
+          { x: bx - 32 * s, y: by + bh + 2 * s, w: bw + 64 * s, h: 14 * s, material: "wood", shape: "rect" },
+          { x: bx - 50 * s, y: by + bh + 16 * s, w: bw + 100 * s, h: 14 * s, material: "stone", shape: "rect" },
+          // Twin vertical blue ice columns strictly framing outside the crate + front left porch shield
+          { x: bx - 22 * s, y: by - 6 * s, w: 18 * s, h: bh + 8 * s, material: "ice", shape: "rect" },
           { x: bx - 52 * s, y: by + bh - 72 * s, w: 16 * s, h: 72 * s, material: "ice", shape: "rect" },
-          { x: bx + bw + 4 * s, y: by + bh - 98 * s, w: 18 * s, h: 98 * s, material: "ice", shape: "rect" },
-          // Wooden lintel over lower bay
-          { x: bx - 28 * s, y: by - 16 * s, w: bw + 56 * s, h: 14 * s, material: "wood", shape: "rect" },
+          { x: bx + bw + 4 * s, y: by - 6 * s, w: 18 * s, h: bh + 8 * s, material: "ice", shape: "rect" },
+          // Wooden lintel cleanly above crate top (beamBottomY = by - 6*s)
+          { x: bx - 28 * s, y: by - 20 * s, w: bw + 56 * s, h: 14 * s, material: "wood", shape: "rect" },
           // Tall narrow wooden tower on top
-          { x: bx + 28 * s, y: by - 88 * s, w: 16 * s, h: 72 * s, material: "wood", shape: "rect" },
-          { x: bx + bw - 44 * s, y: by - 88 * s, w: 16 * s, h: 72 * s, material: "wood", shape: "rect" },
-          { x: bx + 22 * s, y: by - 104 * s, w: bw - 44 * s, h: 16 * s, material: "wood", shape: "rect" },
+          { x: bx + 28 * s, y: by - 92 * s, w: 16 * s, h: 72 * s, material: "wood", shape: "rect" },
+          { x: bx + bw - 44 * s, y: by - 92 * s, w: 16 * s, h: 72 * s, material: "wood", shape: "rect" },
+          { x: bx + 22 * s, y: by - 108 * s, w: bw - 44 * s, h: 16 * s, material: "wood", shape: "rect" },
           // Stone spire capstone
-          { x: bx + bw * 0.5 - 24 * s, y: by - 144 * s, w: 48 * s, h: 40 * s, material: "stone", shape: "triangle" },
+          { x: bx + bw * 0.5 - 24 * s, y: by - 148 * s, w: 48 * s, h: 40 * s, material: "stone", shape: "triangle" },
         ];
         const pigs = [
-          { x: bx + bw * 0.5, y: by - 30 * s, r: 13 * s },
+          { x: bx + bw * 0.5, y: by - 34 * s, r: 13 * s },
         ];
         return { blocks, pigs };
       },
@@ -472,23 +806,23 @@
       name: "Pyramid Bunker",
       build(bx, by, bw, bh, s) {
         const blocks = [
-          // Row 1: Wide stone & wood base shield in front of the box
+          // Row 1: Wide stone & wood base shield cleanly outside left & right of crate
           { x: bx - 74 * s, y: by + bh - 34 * s, w: 34 * s, h: 34 * s, material: "stone", shape: "rect" },
           { x: bx - 40 * s, y: by + bh - 34 * s, w: 32 * s, h: 34 * s, material: "wood", shape: "rect" },
           { x: bx + bw + 4 * s, y: by + bh - 34 * s, w: 30 * s, h: 34 * s, material: "stone", shape: "rect" },
-          // Row 2: Stepped wood & ice mid-tier
+          // Row 2: Stepped wood & ice mid-tier strictly left of crate
           { x: bx - 58 * s, y: by + bh - 68 * s, w: 30 * s, h: 34 * s, material: "wood", shape: "rect" },
           { x: bx - 28 * s, y: by + bh - 86 * s, w: 22 * s, h: 52 * s, material: "ice", shape: "rect" },
-          // Row 3: Heavy stone bunker roof slab above box
-          { x: bx - 24 * s, y: by - 22 * s, w: bw + 42 * s, h: 18 * s, material: "stone", shape: "rect" },
-          { x: bx + 16 * s, y: by - 54 * s, w: 30 * s, h: 32 * s, material: "wood", shape: "rect" },
-          { x: bx + bw - 46 * s, y: by - 54 * s, w: 30 * s, h: 32 * s, material: "wood", shape: "rect" },
-          { x: bx + 12 * s, y: by - 68 * s, w: bw - 24 * s, h: 14 * s, material: "stone", shape: "rect" },
+          // Row 3: Heavy stone bunker roof slab cleanly above crate top (beamBottomY = by - 6*s)
+          { x: bx - 24 * s, y: by - 24 * s, w: bw + 48 * s, h: 18 * s, material: "stone", shape: "rect" },
+          { x: bx + 16 * s, y: by - 56 * s, w: 30 * s, h: 32 * s, material: "wood", shape: "rect" },
+          { x: bx + bw - 46 * s, y: by - 56 * s, w: 30 * s, h: 32 * s, material: "wood", shape: "rect" },
+          { x: bx + 12 * s, y: by - 70 * s, w: bw - 24 * s, h: 14 * s, material: "stone", shape: "rect" },
           // Pyramid peak stone triangle
-          { x: bx + bw * 0.5 - 26 * s, y: by - 108 * s, w: 52 * s, h: 40 * s, material: "stone", shape: "triangle" },
+          { x: bx + bw * 0.5 - 26 * s, y: by - 110 * s, w: 52 * s, h: 40 * s, material: "stone", shape: "triangle" },
         ];
         const pigs = [
-          { x: bx + bw * 0.5, y: by - 35 * s, r: 12 * s },
+          { x: bx + bw * 0.5, y: by - 37 * s, r: 12 * s },
         ];
         return { blocks, pigs };
       },
@@ -509,7 +843,7 @@
     if (state.fortressPresetIdx < 0) return;
     const preset = FORTRESS_PRESETS[state.fortressPresetIdx];
     const box = state.targetBox;
-    const s = state.width < 768 ? 0.62 : 1;
+    const s = state.uiScale || 1;
 
     const built = preset.build(box.x, box.y, box.width, box.height, s);
     const minLeftX = state.launchpad.x + state.launchpad.width + 18;
@@ -684,73 +1018,95 @@
   }
 
   function initAmbientStars() {
-    const count = 42;
+    const count = 110;
+    const starTints = ["#FFFFFF", "#FFFFFF", "#E0F2FE", "#FEF08A"];
     state.stars = [];
     for (let i = 0; i < count; i++) {
       state.stars.push({
-        x: Math.random(),
-        y: Math.random(),
-        r: 0.7 + Math.random() * 1.4,
-        alpha: 0.12 + Math.random() * 0.25,
+        x: 0.02 + Math.random() * 0.96,
+        y: 0.04 + Math.random() * 0.78,
+        r: 0.65 + Math.random() * 1.65,
+        alpha: 0.35 + Math.random() * 0.65,
         phase: Math.random() * Math.PI * 2,
+        twinkleSpeed: 1.4 + Math.random() * 2.6,
+        color: starTints[i % starTints.length],
+        sparkle: i % 8 === 0,
       });
     }
   }
 
-  function computeLayout() {
-    const w = state.width;
-    const h = state.height;
-    const isNarrow = w < 768;
+  function recalculateLayout() {
+    const viewW = state.width;
+    const viewH = state.height;
+    const uiScale = Math.max(0.58, Math.min(1, viewW / 1150));
+    const isCompact = viewW < 700;
+    state.uiScale = uiScale;
+    state.isCompact = isCompact;
 
-    // Left Launchpad ("Insert PDF" Platform): 15% from left on desktop, 18% on <768px
-    const platWidth = isNarrow
-      ? clamp(w * 0.25, 96, 152)
-      : clamp(w * 0.145, 148, 212);
-    const platHeight = isNarrow ? 48 : 54;
-    const platCenterX = w * (isNarrow ? 0.18 : 0.15);
-    const platX = clamp(platCenterX - platWidth / 2, 10, Math.max(10, w * 0.36 - platWidth));
-    const platY = clamp(h * 0.68, 128, h - (isNarrow ? 70 : 82));
+    const groundY = viewH - (isCompact ? 76 : 64);
+
+    // Left Platform & Slingshot Anchor
+    const slingshotAnchorX = Math.round(
+      isCompact ? Math.max(72, viewW * 0.17) : Math.max(150, viewW * 0.16)
+    );
+    const platWidth = Math.round(clamp(194 * uiScale, 98, 204));
+    const platHeight = Math.round(clamp(54 * uiScale, 40, 56));
+    const platX = Math.round(
+      clamp(slingshotAnchorX - platWidth * 0.66, 8, Math.max(8, slingshotAnchorX - 42))
+    );
+    const headerBottom = appHeader ? appHeader.getBoundingClientRect().bottom : 60;
+    const minPlatY = Math.round(headerBottom + 74 * uiScale);
+    const maxPlatY = Math.max(minPlatY, groundY - platHeight - 14);
+    const platY = Math.round(clamp(viewH * 0.68, minPlatY, maxPlatY));
 
     state.launchpad = {
-      x: Math.round(platX),
-      y: Math.round(platY),
-      width: Math.round(platWidth),
+      x: platX,
+      y: platY,
+      width: platWidth,
       height: platHeight,
     };
 
+    const prevAnchorX = state.slingshotAnchor.x;
+    const prevAnchorY = state.slingshotAnchor.y;
+
     // Character & Slingshot Anchor resting atop the launchpad
     state.character = {
-      x: Math.round(platX + platWidth * 0.30),
-      y: Math.round(platY),
+      x: Math.round(platX + platWidth * 0.28),
+      y: platY,
     };
 
     state.slingshotAnchor = {
-      x: Math.round(platX + platWidth * 0.68),
-      y: Math.round(platY - (isNarrow ? 58 : 68)),
+      x: slingshotAnchorX,
+      y: Math.round(platY - 68 * uiScale),
     };
 
-    // Right Target Box ("Get Word Documents"): 82% from left on desktop, 80% on <768px
-    const boxW = isNarrow
-      ? clamp(w * 0.29, 106, 160)
-      : clamp(w * 0.16, 174, 224);
-    const boxH = isNarrow ? 104 : 126;
-
-    const targetCenterX = w * (isNarrow ? 0.80 : 0.82);
-    const rightPadding = isNarrow ? 12 : 24;
-    const targetX = clamp(
-      targetCenterX - boxW / 2,
-      platX + platWidth + (isNarrow ? 44 : 110),
-      Math.max(platX + platWidth + 44, w - boxW - rightPadding)
+    // Right Target Fort & Card Anchor
+    const boxW = Math.round(clamp(204 * uiScale, 114, 212));
+    const boxH = Math.round(clamp(126 * uiScale, 84, 130));
+    const desiredFortCenterX = isCompact
+      ? viewW - Math.max(85, viewW * 0.21)
+      : viewW - Math.max(210, viewW * 0.20);
+    const minTargetX = platX + platWidth + Math.round((isCompact ? 42 : 96) * uiScale);
+    const rightPadding = isCompact ? 10 : 20;
+    const targetX = Math.round(
+      clamp(
+        desiredFortCenterX - boxW / 2,
+        minTargetX,
+        Math.max(minTargetX, viewW - boxW - rightPadding)
+      )
     );
 
-    const minTargetY = HITBOX.HEADER_HEIGHT + (isNarrow ? 118 : 165);
-    const maxTargetY = Math.max(minTargetY + 18, h - boxH - HITBOX.TARGET_BOTTOM_BUFFER);
-    const targetY = clamp(h * 0.54, minTargetY, maxTargetY);
+    const minTargetY = Math.max(
+      HITBOX.HEADER_HEIGHT + Math.round(145 * uiScale),
+      headerBottom + Math.round(105 * uiScale)
+    );
+    const maxTargetY = Math.max(minTargetY + 12, groundY - boxH - 12);
+    const targetY = Math.round(clamp(viewH * 0.54, minTargetY, maxTargetY));
 
     state.targetBox = {
-      x: Math.round(targetX),
-      y: Math.round(targetY),
-      width: Math.round(boxW),
+      x: targetX,
+      y: targetY,
+      width: boxW,
       height: boxH,
     };
 
@@ -762,33 +1118,57 @@
       buildFortressFromPreset();
     }
 
-    // Keep projectile anchored when waiting/ready
+    // Keep projectile anchored when waiting/ready, or re-sync aiming offset cleanly on resize
     if (
       state.gameState === GAME_STATES.WAITING_FOR_PDF ||
       state.gameState === GAME_STATES.READY
     ) {
       resetProjectileToHand();
+    } else if (state.gameState === GAME_STATES.AIMING) {
+      if (state.aim.pointerId === "keyboard") {
+        previewKeyboardAim();
+      } else {
+        const dx = state.aim.pullX - prevAnchorX;
+        const dy = state.aim.pullY - prevAnchorY;
+        computeAimFromPointer(state.slingshotAnchor.x + dx, state.slingshotAnchor.y + dy);
+        state.projectile.x = state.aim.pullX;
+        state.projectile.y = state.aim.pullY;
+      }
     }
 
     syncTargetOverlayPosition();
   }
 
+  function syncCompressionSettingsPosition() {
+    const headerEl = appHeader || document.querySelector(".app-header");
+    if (!compressionSettings || !headerEl) return;
+    const headerBottom = headerEl.getBoundingClientRect().bottom;
+    compressionSettings.style.top = `${headerBottom + 10}px`;
+  }
+
   function resizeCanvas() {
     const headerH = appHeader ? appHeader.getBoundingClientRect().height : 60;
-    const availH = arenaContainer
-      ? arenaContainer.clientHeight
-      : Math.max(260, window.innerHeight - headerH);
+    document.documentElement.style.setProperty(
+      "--header-actual-h",
+      `${Math.round(headerH)}px`
+    );
+    syncCompressionSettingsPosition();
+    const rect = (arenaContainer || canvas).getBoundingClientRect();
+    const viewW = Math.max(280, Math.round(rect.width || window.innerWidth));
+    const viewH = Math.max(260, Math.round(rect.height || window.innerHeight));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    state.width = window.innerWidth;
-    state.height = Math.max(260, availH);
-    state.dpr = window.devicePixelRatio || 1;
+    state.width = viewW;
+    state.height = viewH;
+    state.dpr = dpr;
 
-    canvas.width = Math.round(state.width * state.dpr);
-    canvas.height = Math.round(state.height * state.dpr);
-    canvas.style.width = `${state.width}px`;
-    canvas.style.height = `${state.height}px`;
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    canvas.style.width = `${rect.width}px`;
+    canvas.style.height = `${rect.height}px`;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    computeLayout();
+    recalculateLayout();
     initForegroundGrass();
   }
 
@@ -1066,69 +1446,379 @@
     };
   }
 
-  /**
-   * Loads & validates an uploaded PDF file into memory.
-   */
-  async function handlePdfUpload(file) {
-    if (!file) return;
+  function isStateLocked() {
+    return (
+      state.gameState === GAME_STATES.FLYING ||
+      state.gameState === GAME_STATES.CONVERTING
+    );
+  }
 
-    const isPdf =
-      file.type === "application/pdf" ||
-      file.name.toLowerCase().endsWith(".pdf");
+  function finalizeLoadedFile(file, arrayBuffer, numPages, options = {}) {
+    flightGenerationId += 1;
+    state.activeFlightGenId = flightGenerationId;
 
+    if (state.missReloadTimeoutId) {
+      clearTimeout(state.missReloadTimeoutId);
+      state.missReloadTimeoutId = null;
+    }
+    if (missToast) {
+      missToast.classList.remove("animate");
+      missToast.classList.add("hidden");
+    }
+
+    clearConvertedResult();
+    if (!options.preserveQueues) {
+      state.birdQueue = [];
+      state.mergedCount = 0;
+      state.imageQueue = [];
+    }
+    state.crateReaction = { shakeTimer: 0, stackTimer: 0 };
+    pickRandomFortressPreset();
+    state.loadedPdf = {
+      name: file.name,
+      bytes: arrayBuffer,
+      file,
+      numPages,
+    };
+    state.hasDraggedOnce = false;
+    state.birdReaction = { mood: "IDLE", timer: 0 };
+    state.floatingNotice = null;
+    state.conversionProgress = 0;
+    state.conversionError = null;
+    resetProjectileToHand();
+
+    state.gameState = GAME_STATES.READY;
+    SoundFX.playLoad();
+    const readyMsg = options.readyMessage || STEP_2_LOADED_HINT;
+    showToast(readyMsg, "info", 0);
+    announce(readyMsg);
+  }
+
+  async function validateAndReadPdf(file) {
+    const lowerName = (file && file.name ? file.name : "").toLowerCase();
+    const isPdf = file && (file.type === "application/pdf" || lowerName.endsWith(".pdf"));
     if (!isPdf) {
-      showToast("Please upload a valid .pdf file.");
-      announce("Invalid file type. Please upload a PDF file.");
+      throw Object.assign(new Error("Please upload a valid .pdf file."), { userMessage: "Please upload a valid .pdf file." });
+    }
+    const arrayBuffer = await file.arrayBuffer();
+    if (!hasMagicBytes(arrayBuffer, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
+      throw Object.assign(new Error("Invalid magic bytes"), { userMessage: "Invalid or corrupted PDF file" });
+    }
+    const loadingTask = window.pdfjsLib.getDocument({
+      data: new Uint8Array(arrayBuffer.slice(0)),
+    });
+    const pdfDoc = await loadingTask.promise;
+    const numPages = pdfDoc.numPages;
+    await pdfDoc.destroy();
+    if (!numPages || numPages < 1) {
+      throw Object.assign(new Error("Zero pages"), { userMessage: "Invalid or corrupted PDF file" });
+    }
+    return {
+      file,
+      name: file.name,
+      bytes: arrayBuffer,
+      numPages,
+    };
+  }
+
+  function detectImageTypeFromBytes(arrayBuffer) {
+    if (hasMagicBytes(arrayBuffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+      return "image/png";
+    }
+    if (hasMagicBytes(arrayBuffer, [0xff, 0xd8, 0xff])) {
+      return "image/jpeg";
+    }
+    if (
+      arrayBuffer &&
+      arrayBuffer.byteLength >= 12 &&
+      hasMagicBytes(arrayBuffer, [0x52, 0x49, 0x46, 0x46])
+    ) {
+      const view = new Uint8Array(arrayBuffer, 8, 4);
+      if (view[0] === 0x57 && view[1] === 0x45 && view[2] === 0x42 && view[3] === 0x50) {
+        return "image/webp";
+      }
+    }
+    return null;
+  }
+
+  async function validateAndReadImage(file) {
+    const arrayBuffer = await file.arrayBuffer();
+    const mime = detectImageTypeFromBytes(arrayBuffer);
+    if (!mime) {
+      throw Object.assign(new Error("Unsupported image magic bytes"), {
+        userMessage: `Invalid or corrupted image file: "${file.name}". Use PNG, JPEG, or WebP.`,
+      });
+    }
+
+    const blob = new Blob([arrayBuffer], { type: mime });
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error("Image decode failed"));
+        image.src = objectUrl;
+      });
+
+      const width = img.naturalWidth || img.width;
+      const height = img.naturalHeight || img.height;
+      if (!width || !height) {
+        throw new Error("Empty image dimensions");
+      }
+
+      let embedFormat = mime === "image/jpeg" ? "JPEG" : "PNG";
+      let embedData;
+      if (mime === "image/webp") {
+        const off = document.createElement("canvas");
+        off.width = width;
+        off.height = height;
+        off.getContext("2d").drawImage(img, 0, 0, width, height);
+        embedData = off.toDataURL("image/png");
+        embedFormat = "PNG";
+      } else {
+        embedData = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error("FileReader failed"));
+          reader.readAsDataURL(blob);
+        });
+      }
+
+      return {
+        file,
+        name: file.name,
+        width,
+        height,
+        embedData,
+        embedFormat,
+      };
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  /**
+   * Loads & validates uploaded files (single or multi) based on currentMode.
+   */
+  async function handlePdfUpload(fileOrFiles) {
+    const files = Array.isArray(fileOrFiles)
+      ? fileOrFiles.filter(Boolean)
+      : fileOrFiles && typeof fileOrFiles.length === "number"
+        ? Array.from(fileOrFiles).filter(Boolean)
+        : fileOrFiles
+          ? [fileOrFiles]
+          : [];
+    if (files.length === 0) return;
+
+    if (isStateLocked()) {
+      showToast("Wait for launch/conversion to finish");
+      announce("Wait for launch or conversion to finish before loading another file.");
       return;
     }
 
-    if (!window.pdfjsLib || !window.docx) {
-      showToast("PDF or Word conversion libraries are still loading or unreachable.");
+    if (currentMode === "merge-pdf") {
+      if (!window.PDFLib || !window.pdfjsLib) {
+        showToast("PDF merge libraries are still loading or unreachable.");
+        return;
+      }
+      if (files.length < 2) {
+        const msg = "Please select 2 to 10 PDF files to merge.";
+        showToast(msg);
+        announce(msg);
+        return;
+      }
+      if (files.length > 10) {
+        const msg = "Maximum 10 PDF files allowed for Merge PDF.";
+        showToast(msg);
+        announce(msg);
+        return;
+      }
+
+      const validatedQueue = [];
+      try {
+        for (const f of files) {
+          const item = await validateAndReadPdf(f);
+          validatedQueue.push(item);
+        }
+      } catch (err) {
+        console.warn("Merge PDF validation failed:", err);
+        const msg =
+          err && err.name === "PasswordException"
+            ? "Encrypted/password-protected PDFs are not supported"
+            : (err && err.userMessage) || "Invalid or corrupted PDF file";
+        showToast(msg);
+        announce(msg);
+        return;
+      }
+
+      state.birdQueue = validatedQueue;
+      state.mergedCount = 0;
+      state.imageQueue = [];
+      finalizeLoadedFile(
+        validatedQueue[0].file,
+        validatedQueue[0].bytes,
+        validatedQueue[0].numPages,
+        {
+          preserveQueues: true,
+          readyMessage: `${STEP_2_LOADED_HINT} (${validatedQueue.length} PDFs queued)`,
+        }
+      );
+      return;
+    }
+
+    if (currentMode === "img-to-pdf") {
+      if (!window.jspdf) {
+        showToast("PDF generation library is still loading or unreachable.");
+        return;
+      }
+      const validatedImages = [];
+      try {
+        for (const f of files) {
+          const item = await validateAndReadImage(f);
+          validatedImages.push(item);
+        }
+      } catch (err) {
+        console.warn("Image validation failed:", err);
+        const msg =
+          (err && err.userMessage) ||
+          "Invalid or corrupted image file. Use PNG, JPEG, or WebP.";
+        showToast(msg);
+        announce(msg);
+        return;
+      }
+
+      state.birdQueue = [];
+      state.mergedCount = 0;
+      state.imageQueue = validatedImages;
+      finalizeLoadedFile(
+        validatedImages[0].file,
+        null,
+        validatedImages.length,
+        {
+          preserveQueues: true,
+          readyMessage: `${STEP_2_LOADED_HINT} (${validatedImages.length} ${validatedImages.length === 1 ? "image" : "images"} queued)`,
+        }
+      );
+      return;
+    }
+
+    const file = files[0];
+    const lowerName = file.name.toLowerCase();
+
+    if (currentMode === "docx-to-pdf") {
+      const isDocx =
+        file.type ===
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+        lowerName.endsWith(".docx");
+
+      if (!isDocx) {
+        showToast("Please upload a valid .docx file.");
+        announce("Invalid file type. Please upload a Word .docx file.");
+        return;
+      }
+
+      if (!window.mammoth || !window.jspdf) {
+        showToast("Word-to-PDF libraries are still loading or unreachable.");
+        return;
+      }
+
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        if (!hasMagicBytes(arrayBuffer, [0x50, 0x4b])) {
+          const msg = "Invalid or corrupted Word (.docx) file.";
+          showToast(msg);
+          announce(msg);
+          return;
+        }
+        if (window.JSZip) {
+          const zip = await window.JSZip.loadAsync(arrayBuffer.slice(0));
+          if (!zip.file("word/document.xml")) {
+            const msg = "Invalid .docx structure (missing word/document.xml).";
+            showToast(msg);
+            announce(msg);
+            return;
+          }
+        }
+
+        finalizeLoadedFile(file, arrayBuffer, 1);
+      } catch (err) {
+        console.warn("Failed to read DOCX:", err);
+        const msg = "Invalid or corrupted Word (.docx) file.";
+        showToast(msg);
+        announce(msg);
+      }
+      return;
+    }
+
+    if (currentMode === "pptx-to-pdf") {
+      const isPptx =
+        file.type ===
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation" ||
+        lowerName.endsWith(".pptx");
+
+      if (!isPptx) {
+        showToast("Please upload a valid .pptx file.");
+        announce("Invalid file type. Please upload a PowerPoint .pptx file.");
+        return;
+      }
+
+      if (!window.JSZip || !window.jspdf) {
+        showToast("PPT-to-PDF libraries are still loading or unreachable.");
+        return;
+      }
+
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        if (!hasMagicBytes(arrayBuffer, [0x50, 0x4b])) {
+          const msg = "Invalid or corrupted PowerPoint (.pptx) file.";
+          showToast(msg);
+          announce(msg);
+          return;
+        }
+        const zip = await window.JSZip.loadAsync(arrayBuffer.slice(0));
+        let slideCount = 0;
+        zip.forEach((relPath, entry) => {
+          if (!entry.dir && /^ppt\/slides\/slide\d+\.xml$/i.test(relPath)) {
+            slideCount += 1;
+          }
+        });
+        if (slideCount === 0) {
+          const msg = "Invalid .pptx presentation (no slides found).";
+          showToast(msg);
+          announce(msg);
+          return;
+        }
+
+        finalizeLoadedFile(file, arrayBuffer, slideCount);
+      } catch (err) {
+        console.warn("Failed to read PPTX:", err);
+        const msg = "Invalid or corrupted PowerPoint (.pptx) file.";
+        showToast(msg);
+        announce(msg);
+      }
+      return;
+    }
+
+    if (
+      !window.pdfjsLib ||
+      (currentMode === "pdf-to-docx" && !window.docx) ||
+      (currentMode === "pdf-to-pptx" && !window.PptxGenJS) ||
+      (currentMode === "pdf-to-img" && !window.JSZip) ||
+      (currentMode === "compress-pdf" && !window.jspdf)
+    ) {
+      showToast("PDF processing libraries are still loading or unreachable.");
       return;
     }
 
     try {
-      const arrayBuffer = await file.arrayBuffer();
-      // Pass a sliced Uint8Array copy so PDF.js never detaches our cached ArrayBuffer
-      const loadingTask = window.pdfjsLib.getDocument({
-        data: new Uint8Array(arrayBuffer.slice(0)),
-      });
-      const pdfDoc = await loadingTask.promise;
-      const numPages = pdfDoc.numPages;
-      await pdfDoc.destroy();
-
-      if (state.missReloadTimeoutId) {
-        clearTimeout(state.missReloadTimeoutId);
-        state.missReloadTimeoutId = null;
-      }
-
-      clearConvertedResult();
-      pickRandomFortressPreset();
-      state.loadedPdf = {
-        name: file.name,
-        bytes: arrayBuffer,
-        numPages,
-      };
-      state.birdReaction = { mood: "IDLE", timer: 0 };
-      state.floatingNotice = null;
-      state.conversionProgress = 0;
-      state.conversionError = null;
-      resetProjectileToHand();
-
-      announce(`Loaded ${file.name} with ${numPages} page${numPages === 1 ? "" : "s"}.`);
-
-      state.gameState = GAME_STATES.READY;
-      showToast(
-        `Loaded "${file.name}" (${numPages} ${numPages === 1 ? "page" : "pages"}) — drag back from PDF to launch!`,
-        "info",
-        2800
-      );
+      const validated = await validateAndReadPdf(file);
+      finalizeLoadedFile(validated.file, validated.bytes, validated.numPages);
     } catch (err) {
-      console.error("Failed to parse PDF:", err);
+      console.warn("Failed to parse PDF:", err);
       const msg =
         err && err.name === "PasswordException"
-          ? "Password-protected PDFs are not supported."
-          : "Could not read this PDF file. Please verify it isn't corrupted.";
+          ? "Encrypted/password-protected PDFs are not supported"
+          : (err && err.userMessage) || "Invalid or corrupted PDF file";
       showToast(msg);
       announce(msg);
     }
@@ -1276,7 +1966,7 @@
       await pdf.destroy();
     }
 
-    const baseName = loadedPdf.name.replace(/\.pdf$/i, "") || "converted-document";
+    const baseName = sanitizeFilenameBase(loadedPdf.name, /\.pdf$/i);
     const doc = new window.docx.Document({
       creator: "SlingshotPDF",
       title: baseName,
@@ -1404,6 +2094,58 @@
     });
   }
 
+  function spawnDustCloud(cx, cy, count = 10, rgb = "232, 224, 210") {
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 22 + Math.random() * 88;
+      state.particles.push({
+        x: cx + (Math.random() - 0.5) * 26,
+        y: cy + (Math.random() - 0.5) * 20,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed * 0.55 - 24,
+        size: 12 + Math.random() * 14,
+        growRate: 34 + Math.random() * 28,
+        color: `rgba(${rgb}, 0.52)`,
+        life: 0,
+        maxLife: 0.52 + Math.random() * 0.38,
+        gravity: -22,
+        drag: 0.94,
+        isDust: true,
+        isSquare: false,
+        rotation: 0,
+        rotSpeed: 0,
+      });
+    }
+  }
+
+  function spawnCratePlankDebris(cx, cy, impactVx = 0, impactVy = 0, count = 14) {
+    const woodFills = ["#D97706", "#B45309", "#92400E", "#C2410C"];
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.random() - 0.5) * Math.PI * 1.9;
+      const speed = 135 + Math.random() * 310;
+      const pw = 16 + Math.random() * 16;
+      const ph = 5 + Math.random() * 4.5;
+      state.particles.push({
+        x: cx + (Math.random() - 0.5) * 44,
+        y: cy + (Math.random() - 0.5) * 34,
+        vx: Math.cos(angle) * speed + impactVx * 0.16,
+        vy: Math.sin(angle) * speed - 125 + impactVy * 0.08,
+        size: pw,
+        plankW: pw,
+        plankH: ph,
+        color: woodFills[i % woodFills.length],
+        life: 0,
+        maxLife: 0.72 + Math.random() * 0.45,
+        gravity: 610,
+        drag: 0.985,
+        isPlank: true,
+        isSquare: false,
+        rotation: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 16,
+      });
+    }
+  }
+
   function spawnBlockDebris(block, impactVx = 0, impactVy = 0) {
     const isIce = block.material === "ice";
     const isStone = block.material === "stone";
@@ -1417,33 +2159,50 @@
     for (let i = 0; i < count; i++) {
       const angle = (Math.random() - 0.5) * Math.PI * 1.8;
       const speed = 90 + Math.random() * 260;
+      const isWoodPlank = !isIce && !isStone && i % 2 === 0;
       state.particles.push({
         x: block.x + Math.random() * block.w,
         y: block.y + Math.random() * block.h,
         vx: Math.cos(angle) * speed + impactVx * 0.14,
         vy: Math.sin(angle) * speed - 85 + impactVy * 0.08,
         size: 4.5 + Math.random() * 6,
+        plankW: isWoodPlank ? 13 + Math.random() * 11 : 0,
+        plankH: isWoodPlank ? 4.5 + Math.random() * 3 : 0,
         color: colors[i % colors.length],
         life: 0,
         maxLife: 0.55 + Math.random() * 0.45,
         gravity: 540,
         drag: 0.98,
-        isSquare: !isIce,
+        isPlank: isWoodPlank,
+        isSquare: !isIce && !isWoodPlank,
         isShard: isIce,
         rotation: Math.random() * Math.PI * 2,
         rotSpeed: (Math.random() - 0.5) * 14,
       });
     }
+    spawnDustCloud(
+      block.x + block.w / 2,
+      block.y + block.h / 2,
+      3,
+      isIce ? "224, 242, 254" : isStone ? "203, 213, 225" : "232, 224, 210"
+    );
   }
 
   function triggerFortressCollapse(hitX, hitY, impactVx, impactVy, directBlock = null) {
+    let collapseScore = 0;
     if (directBlock && !directBlock.destroyed) {
       directBlock.destroyed = true;
+      collapseScore += 100;
       spawnBlockDebris(directBlock, impactVx, impactVy);
       SoundFX.playShatter(directBlock.material);
     } else if (state.fortressBlocks.length > 0) {
       SoundFX.playShatter("wood");
     }
+
+    const box = state.targetBox;
+    triggerCameraShake(11, 0.42);
+    spawnCratePlankDebris(box.x + box.width / 2, box.y + box.height / 2, impactVx, impactVy, 14);
+    spawnDustCloud(hitX, hitY, 12);
 
     // Knock nearby and upper fortress blocks downward with realistic rotation
     for (const blk of state.fortressBlocks) {
@@ -1454,6 +2213,7 @@
 
       if (dist < 110) {
         blk.destroyed = true;
+        collapseScore += 50;
         spawnBlockDebris(blk, impactVx * 0.6, impactVy * 0.6);
       } else {
         blk.falling = true;
@@ -1464,10 +2224,17 @@
       }
     }
 
+    if (collapseScore > 0) {
+      addScore(collapseScore, hitX, hitY - 22, "SMASH!", "#FDE047");
+    }
+
     // Pop any cute green pigs inside the fortress bays
+    let poppedAnyPig = false;
     for (const pig of state.fortressPigs) {
       if (pig.popped) continue;
       pig.popped = true;
+      poppedAnyPig = true;
+      addScore(150, pig.x, pig.y - 16, "", "#A3E635");
       for (let i = 0; i < 12; i++) {
         const a = (i / 12) * Math.PI * 2;
         const spd = 70 + Math.random() * 120;
@@ -1487,6 +2254,9 @@
           rotSpeed: 0,
         });
       }
+    }
+    if (poppedAnyPig) {
+      SoundFX.playPigPop();
     }
   }
 
@@ -1512,17 +2282,523 @@
     }
   }
 
+  /**
+   * Extracts raw text from a .docx file via Mammoth.js and paginates it into an A4 PDF via jsPDF.
+   */
+  async function convertDocxToPdf(loadedDoc, onPageProgress) {
+    if (!window.mammoth || !window.jspdf) {
+      throw new Error("Mammoth or jsPDF library unavailable.");
+    }
+
+    const arrayBuffer = loadedDoc.file
+      ? await loadedDoc.file.arrayBuffer()
+      : loadedDoc.bytes.slice(0);
+
+    const result = await window.mammoth.extractRawText({ arrayBuffer });
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: "pt", format: "a4" });
+
+    doc.setFontSize(11);
+    const lines = doc.splitTextToSize(result.value || " ", 515);
+    let y = 40;
+    for (const line of lines) {
+      if (y > 780) {
+        doc.addPage();
+        y = 40;
+      }
+      doc.text(line, 40, y);
+      y += 16;
+    }
+
+    const pageCount = doc.getNumberOfPages();
+    if (typeof onPageProgress === "function") {
+      onPageProgress(pageCount, pageCount);
+    }
+
+    const baseName = sanitizeFilenameBase(loadedDoc.name, /\.docx$/i);
+    const filename = `${baseName}.pdf`;
+    const blob = doc.output("blob");
+
+    return {
+      doc,
+      blob,
+      filename,
+      pageCount,
+      paragraphCount: lines.length,
+    };
+  }
+
+  /**
+   * Renders every page of the uploaded PDF onto an offscreen canvas at scale 1.5
+   * and embeds each page as a 16:9 slide into a .pptx presentation via PptxGenJS.
+   */
+  async function convertPdfToPptx(loadedPdf, onPageProgress) {
+    if (!window.pdfjsLib || !window.PptxGenJS) {
+      throw new Error("PDF.js or PptxGenJS library unavailable.");
+    }
+
+    const loadingTask = window.pdfjsLib.getDocument({
+      data: new Uint8Array(loadedPdf.bytes.slice(0)),
+    });
+    const pdfDoc = await loadingTask.promise;
+    const totalPages = pdfDoc.numPages;
+
+    const pptx = new window.PptxGenJS();
+    pptx.layout = "LAYOUT_16x9";
+
+    const offCanvas = document.createElement("canvas");
+    const offCtx = offCanvas.getContext("2d");
+
+    try {
+      for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+        const page = await pdfDoc.getPage(pageNum);
+        const viewport = page.getViewport({ scale: 1.5 });
+        offCanvas.width = Math.max(1, Math.round(viewport.width));
+        offCanvas.height = Math.max(1, Math.round(viewport.height));
+
+        offCtx.fillStyle = "#ffffff";
+        offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+
+        await page.render({ canvasContext: offCtx, viewport }).promise;
+        const imgData = offCanvas.toDataURL("image/png");
+
+        const slide = pptx.addSlide();
+        slide.addImage({
+          data: imgData,
+          x: 0,
+          y: 0,
+          w: 10,
+          h: 5.625,
+          sizing: { type: "contain", w: 10, h: 5.625 },
+        });
+
+        page.cleanup();
+        if (typeof onPageProgress === "function") {
+          onPageProgress(pageNum, totalPages);
+        }
+      }
+    } finally {
+      await pdfDoc.destroy();
+    }
+
+    const blob = await pptx.write({ outputType: "blob" });
+    const baseName = sanitizeFilenameBase(loadedPdf.name, /\.pdf$/i);
+    const filename = `${baseName}.pptx`;
+
+    return {
+      blob,
+      filename,
+      pageCount: totalPages,
+      paragraphCount: totalPages,
+    };
+  }
+
+  /**
+   * Renders every page of the uploaded PDF at 1.25x scale onto an offscreen canvas,
+   * compresses each page as 0.60-quality JPEG, and packages a smaller PDF via jsPDF.
+   */
+  async function compressPdfFile(loadedPdf, onPageProgress) {
+    if (!window.pdfjsLib || !window.jspdf) {
+      throw new Error("PDF.js or jsPDF library unavailable.");
+    }
+
+    const originalSize = loadedPdf.file
+      ? loadedPdf.file.size
+      : loadedPdf.bytes.byteLength;
+
+    const loadingTask = window.pdfjsLib.getDocument({
+      data: new Uint8Array(loadedPdf.bytes.slice(0)),
+    });
+    const pdfDoc = await loadingTask.promise;
+    const totalPages = pdfDoc.numPages;
+
+    const ratio = clamp((compressTargetPercent - 20) / 75, 0, 1);
+    const renderScale = 0.85 + ratio * 0.75;
+    const jpegQuality = 0.25 + ratio * 0.67;
+
+    const { jsPDF } = window.jspdf;
+    let doc = null;
+    const offCanvas = document.createElement("canvas");
+    const offCtx = offCanvas.getContext("2d");
+
+    try {
+      for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+        const page = await pdfDoc.getPage(pageNum);
+        const viewport = page.getViewport({ scale: renderScale });
+
+        offCanvas.width = Math.max(1, Math.round(viewport.width));
+        offCanvas.height = Math.max(1, Math.round(viewport.height));
+
+        offCtx.fillStyle = "#ffffff";
+        offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+
+        await page.render({ canvasContext: offCtx, viewport }).promise;
+        const imgData = offCanvas.toDataURL("image/jpeg", jpegQuality);
+
+        const pageWidth = viewport.width / renderScale;
+        const pageHeight = viewport.height / renderScale;
+        const orientation = pageWidth > pageHeight ? "landscape" : "portrait";
+
+        if (!doc) {
+          doc = new jsPDF({
+            orientation,
+            unit: "pt",
+            format: [pageWidth, pageHeight],
+          });
+        } else {
+          doc.addPage([pageWidth, pageHeight], orientation);
+        }
+
+        doc.addImage(imgData, "JPEG", 0, 0, pageWidth, pageHeight);
+        page.cleanup();
+
+        if (typeof onPageProgress === "function") {
+          onPageProgress(pageNum, totalPages);
+        }
+      }
+    } finally {
+      await pdfDoc.destroy();
+    }
+
+    if (!doc) {
+      throw new Error("Could not render any PDF pages.");
+    }
+
+    const blob = doc.output("blob");
+    const savedPct = Math.max(
+      1,
+      Math.round((1 - blob.size / Math.max(1, originalSize)) * 100)
+    );
+    const baseName = sanitizeFilenameBase(loadedPdf.name, /\.pdf$/i);
+    const filename = `${baseName}_compressed.pdf`;
+
+    return {
+      doc,
+      blob,
+      filename,
+      savedPct,
+      compressionTarget: compressTargetPercent,
+      pageCount: totalPages,
+      paragraphCount: totalPages,
+    };
+  }
+
+  /**
+   * Unzips a .pptx file via JSZip, extracts slide text in slide1..slideN order,
+   * and renders each slide onto a landscape A4 jsPDF page.
+   */
+  async function convertPptxToPdf(loadedPpt, onSlideProgress) {
+    if (!window.JSZip || !window.jspdf) {
+      throw new Error("JSZip or jsPDF library unavailable.");
+    }
+
+    const arrayBuffer = loadedPpt.file
+      ? await loadedPpt.file.arrayBuffer()
+      : loadedPpt.bytes.slice(0);
+
+    const zip = await window.JSZip.loadAsync(arrayBuffer);
+    const slideEntries = [];
+    zip.forEach((relativePath, fileObj) => {
+      const match = /^ppt\/slides\/slide(\d+)\.xml$/i.exec(relativePath);
+      if (match && !fileObj.dir) {
+        slideEntries.push({ num: parseInt(match[1], 10), fileObj });
+      }
+    });
+    slideEntries.sort((a, b) => a.num - b.num);
+
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({
+      orientation: "landscape",
+      unit: "pt",
+      format: [960, 540],
+    });
+    const parser = new DOMParser();
+
+    if (slideEntries.length === 0) {
+      doc.setFontSize(16);
+      doc.setTextColor(15, 23, 42);
+      doc.text("No slides found in this .pptx presentation.", 40, 70);
+    } else {
+      const totalSlides = slideEntries.length;
+      for (let i = 0; i < totalSlides; i++) {
+        if (i > 0) {
+          doc.addPage([960, 540], "landscape");
+        }
+
+        const xmlStr = await slideEntries[i].fileObj.async("text");
+        const xmlDoc = parser.parseFromString(xmlStr, "application/xml");
+        const paragraphs = Array.from(xmlDoc.getElementsByTagName("a:p"));
+        const lines = [];
+
+        if (paragraphs.length > 0) {
+          for (const pNode of paragraphs) {
+            const tNodes = Array.from(pNode.getElementsByTagName("a:t"));
+            const pText = tNodes.map((n) => n.textContent || "").join("").trim();
+            if (pText) lines.push(pText);
+          }
+        } else {
+          const tNodes = Array.from(xmlDoc.getElementsByTagName("a:t"));
+          const fallback = tNodes.map((n) => n.textContent || "").join(" ").trim();
+          if (fallback) lines.push(fallback);
+        }
+
+        let y = 58;
+        if (lines.length === 0) {
+          doc.setFont("helvetica", "italic");
+          doc.setFontSize(14);
+          doc.setTextColor(100, 116, 139);
+          doc.text("(Empty slide)", 40, y);
+        } else {
+          // Render first paragraph as slide title
+          const titleLines = doc.splitTextToSize(lines[0], 880);
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(22);
+          doc.setTextColor(15, 23, 42);
+          for (const tLine of titleLines) {
+            if (y > 470) break;
+            doc.text(tLine, 40, y);
+            y += 28;
+          }
+
+          // Render remaining paragraphs as clean body text
+          if (lines.length > 1) {
+            y += 10;
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(14);
+            doc.setTextColor(51, 65, 85);
+            const bodyWrapped = doc.splitTextToSize(lines.slice(1).join("\n"), 880);
+            for (const bLine of bodyWrapped) {
+              if (y > 480) break;
+              doc.text(bLine, 40, y);
+              y += 20;
+            }
+          }
+        }
+
+        // Subtle footer ("Slide X of N")
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(10);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`Slide ${i + 1} of ${totalSlides}`, 40, 514);
+
+        if (typeof onSlideProgress === "function") {
+          onSlideProgress(i + 1, totalSlides);
+        }
+      }
+    }
+
+    const baseName = sanitizeFilenameBase(loadedPpt.name, /\.pptx$/i);
+    const filename = `${baseName}.pdf`;
+    const blob = doc.output("blob");
+
+    return {
+      doc,
+      blob,
+      filename,
+      pageCount: Math.max(1, slideEntries.length),
+      paragraphCount: slideEntries.length,
+    };
+  }
+
+  /**
+   * Merges all queued PDFs in exact firing order using PDFLib.
+   */
+  async function mergePdfQueue(queue, onFileProgress) {
+    if (!window.PDFLib) {
+      throw new Error("pdf-lib library unavailable.");
+    }
+
+    const mergedPdf = await window.PDFLib.PDFDocument.create();
+    const totalFiles = queue.length;
+    let totalPages = 0;
+
+    for (let i = 0; i < totalFiles; i++) {
+      const srcDoc = await window.PDFLib.PDFDocument.load(queue[i].bytes.slice(0));
+      const copiedPages = await mergedPdf.copyPages(srcDoc, srcDoc.getPageIndices());
+      for (const page of copiedPages) {
+        mergedPdf.addPage(page);
+      }
+      totalPages += copiedPages.length;
+      if (typeof onFileProgress === "function") {
+        onFileProgress(i + 1, totalFiles);
+      }
+    }
+
+    const savedBytes = await mergedPdf.save();
+    const blob = new Blob([savedBytes], { type: "application/pdf" });
+    const firstBaseName = sanitizeFilenameBase(queue[0].name, /\.pdf$/i);
+    const filename = `${firstBaseName}_merged.pdf`;
+
+    return {
+      blob,
+      filename,
+      pageCount: totalPages,
+      paragraphCount: totalFiles,
+      mergedFileCount: totalFiles,
+    };
+  }
+
+  /**
+   * Renders every page of the uploaded PDF at 2.0x scale as PNGs and zips them cleanly via JSZip.
+   */
+  async function convertPdfToImagesZip(loadedPdf, onPageProgress) {
+    if (!window.pdfjsLib || !window.JSZip) {
+      throw new Error("PDF.js or JSZip library unavailable.");
+    }
+
+    const loadingTask = window.pdfjsLib.getDocument({
+      data: new Uint8Array(loadedPdf.bytes.slice(0)),
+    });
+    const pdfDoc = await loadingTask.promise;
+    const totalPages = pdfDoc.numPages;
+
+    const zip = new window.JSZip();
+    const offCanvas = document.createElement("canvas");
+    const offCtx = offCanvas.getContext("2d");
+
+    try {
+      for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+        const page = await pdfDoc.getPage(pageNum);
+        const viewport = page.getViewport({ scale: 2.0 });
+        offCanvas.width = Math.max(1, Math.round(viewport.width));
+        offCanvas.height = Math.max(1, Math.round(viewport.height));
+
+        offCtx.fillStyle = "#ffffff";
+        offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+
+        await page.render({ canvasContext: offCtx, viewport }).promise;
+        const pngBlob = await new Promise((resolve, reject) => {
+          offCanvas.toBlob((blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error("Failed to encode PNG from canvas."));
+          }, "image/png");
+        });
+        zip.file(`page-${pageNum}.png`, pngBlob);
+        page.cleanup();
+
+        if (typeof onPageProgress === "function") {
+          onPageProgress(pageNum, totalPages);
+        }
+      }
+    } finally {
+      await pdfDoc.destroy();
+    }
+
+    const zipBlob = await zip.generateAsync({ type: "blob" });
+    const baseName = sanitizeFilenameBase(loadedPdf.name, /\.pdf$/i);
+    const filename = `${baseName}_pages.zip`;
+
+    return {
+      blob: zipBlob,
+      filename,
+      pageCount: totalPages,
+      paragraphCount: totalPages,
+    };
+  }
+
+  /**
+   * Packages queued images in order into a jsPDF document where each page matches the image's aspect ratio.
+   */
+  async function convertImagesToPdf(imageQueue, onImageProgress) {
+    if (!window.jspdf) {
+      throw new Error("jsPDF library unavailable.");
+    }
+
+    const { jsPDF } = window.jspdf;
+    let doc = null;
+    const totalImages = imageQueue.length;
+
+    for (let i = 0; i < totalImages; i++) {
+      const imgItem = imageQueue[i];
+      const pageW = Math.max(72, imgItem.width * 0.75);
+      const pageH = Math.max(72, imgItem.height * 0.75);
+      const orientation = pageW > pageH ? "landscape" : "portrait";
+
+      if (!doc) {
+        doc = new jsPDF({
+          orientation,
+          unit: "pt",
+          format: [pageW, pageH],
+        });
+      } else {
+        doc.addPage([pageW, pageH], orientation);
+      }
+
+      doc.addImage(imgItem.embedData, imgItem.embedFormat, 0, 0, pageW, pageH);
+      if (typeof onImageProgress === "function") {
+        onImageProgress(i + 1, totalImages);
+      }
+    }
+
+    if (!doc) {
+      throw new Error("No valid images to convert.");
+    }
+
+    const blob = doc.output("blob");
+    const firstBaseName = sanitizeFilenameBase(
+      imageQueue[0].name,
+      /\.(png|jpe?g|webp)$/i
+    );
+    const filename = `${firstBaseName}_images.pdf`;
+
+    return {
+      blob,
+      filename,
+      pageCount: totalImages,
+      paragraphCount: totalImages,
+      imageCount: totalImages,
+    };
+  }
+
+  function handleIntermediateMergeHit(hitX, hitY) {
+    state.mergedCount += 1;
+    const total = state.birdQueue.length;
+    const nextIndex = state.mergedCount;
+    state.loadedPdf = state.birdQueue[nextIndex];
+    state.gameState = GAME_STATES.READY;
+    state.birdReaction = { mood: "CELEBRATING", timer: 0 };
+    state.crateReaction = { shakeTimer: 0.48, stackTimer: 0.72 };
+    state.hasDraggedOnce = false;
+    resetProjectileToHand();
+
+    const box = state.targetBox;
+    const cx = typeof hitX === "number" ? hitX : box.x + box.width / 2;
+    const cy = typeof hitY === "number" ? hitY : box.y + box.height / 2;
+    triggerCameraShake(6.5, 0.26);
+    spawnCratePlankDebris(cx, cy, state.projectile.vx, state.projectile.vy, 6);
+    spawnDustCloud(cx, cy, 8);
+    spawnCelebrationBurst(cx, cy);
+    addScore(250, cx, cy - 26, "MERGED", "#FBBF24");
+    SoundFX.playSuccessChime();
+
+    const msg = `Bird ${state.mergedCount} merged! Fire bird ${nextIndex + 1} of ${total}`;
+    showToast(msg, "info", 4000);
+    announce(msg);
+  }
+
   async function beginConversionSequence(hitX, hitY) {
     if (!state.loadedPdf) return;
     if (state.gameState === GAME_STATES.CONVERTING) return;
 
+    const genId = state.activeFlightGenId || flightGenerationId;
+    const activeMode = currentMode;
     clearConvertedResult();
     state.gameState = GAME_STATES.CONVERTING;
     state.conversionProgress = 0.04;
-    state.conversionStatusText = "Converting...";
+    const totalEstimate =
+      activeMode === "merge-pdf"
+        ? Math.max(1, state.birdQueue.length || 1)
+        : activeMode === "img-to-pdf"
+          ? Math.max(1, state.imageQueue.length || 1)
+          : Math.max(1, state.loadedPdf.numPages || 1);
+    state.conversionStatusText =
+      activeMode === "merge-pdf"
+        ? `Merging PDF 1 of ${totalEstimate}...`
+        : `Converting page 1 of ${totalEstimate}...`;
     state.conversionStartTime = performance.now();
     state.conversionError = null;
     state.floatingNotice = null;
+    showToast(state.conversionStatusText, "info", 0);
 
     // Trigger celebratory bird jump on impact
     state.birdReaction = { mood: "CELEBRATING", timer: 0 };
@@ -1533,35 +2809,69 @@
 
     spawnCelebrationBurst(burstX, burstY);
     SoundFX.playSuccessChime();
-    announce(`Hit Document crate! Converting ${state.loadedPdf.name} to .docx.`);
+    announce(
+      activeMode === "docx-to-pdf" || activeMode === "pptx-to-pdf" || activeMode === "img-to-pdf"
+        ? `Hit PDF File crate! Converting ${state.loadedPdf.name} to .pdf.`
+        : activeMode === "pdf-to-pptx"
+          ? `Hit PowerPoint crate! Converting ${state.loadedPdf.name} to .pptx.`
+          : activeMode === "pdf-to-img"
+            ? `Hit PNG Images crate! Rendering ${state.loadedPdf.name} to PNG ZIP.`
+            : activeMode === "compress-pdf"
+              ? `Hit Compressed crate! Compressing ${state.loadedPdf.name}.`
+              : activeMode === "merge-pdf"
+                ? `Hit Merged PDF crate! Merging ${state.birdQueue.length} PDF files.`
+                : `Hit Document crate! Converting ${state.loadedPdf.name} to .docx.`
+    );
 
     let actualProgress = 0.08;
     let realDone = false;
     let conversionOutput = null;
     let conversionFailure = null;
 
-    const conversionPromise = convertPdfToDocx(
-      state.loadedPdf,
-      (pageNum, totalPages) => {
-        actualProgress = 0.1 + 0.85 * (pageNum / Math.max(1, totalPages));
-        state.conversionStatusText =
-          totalPages > 1
-            ? `Converting (${pageNum}/${totalPages})...`
-            : "Converting...";
-      }
+    const onProgress = (pageNum, totalPages) => {
+      if (genId !== flightGenerationId) return;
+      const safeTotal = Math.max(1, totalPages || 1);
+      const safePage = clamp(pageNum, 1, safeTotal);
+      actualProgress = 0.1 + 0.85 * (safePage / safeTotal);
+      state.conversionStatusText =
+        activeMode === "merge-pdf"
+          ? `Merging PDF ${safePage} of ${safeTotal}...`
+          : `Converting page ${safePage} of ${safeTotal}...`;
+      showToast(state.conversionStatusText, "info", 0);
+    };
+
+    const conversionPromise = (
+      activeMode === "docx-to-pdf"
+        ? convertDocxToPdf(state.loadedPdf, onProgress)
+        : activeMode === "pptx-to-pdf"
+          ? convertPptxToPdf(state.loadedPdf, onProgress)
+          : activeMode === "pdf-to-pptx"
+            ? convertPdfToPptx(state.loadedPdf, onProgress)
+            : activeMode === "compress-pdf"
+              ? compressPdfFile(state.loadedPdf, onProgress)
+              : activeMode === "merge-pdf"
+                ? mergePdfQueue(state.birdQueue, onProgress)
+                : activeMode === "pdf-to-img"
+                  ? convertPdfToImagesZip(state.loadedPdf, onProgress)
+                  : activeMode === "img-to-pdf"
+                    ? convertImagesToPdf(state.imageQueue, onProgress)
+                    : convertPdfToDocx(state.loadedPdf, onProgress)
     )
       .then((result) => {
+        if (genId !== flightGenerationId) return;
         conversionOutput = result;
         realDone = true;
       })
       .catch((err) => {
+        if (genId !== flightGenerationId) return;
         conversionFailure = err;
         realDone = true;
       });
 
     // Smooth visual animation loop synced with minimum duration so user sees
-    // the "Converting..." progress animation inside the target box.
+    // the "Converting page X of Y..." progress animation inside the target box.
     const updateProgress = () => {
+      if (genId !== flightGenerationId) return;
       if (state.gameState !== GAME_STATES.CONVERTING) return;
 
       const elapsed = performance.now() - state.conversionStartTime;
@@ -1574,11 +2884,17 @@
       }
 
       if (conversionFailure) {
-        console.error("DOCX conversion failed:", conversionFailure);
+        console.error("Conversion failed:", conversionFailure);
         state.birdReaction = { mood: "IDLE", timer: 0 };
         state.gameState = GAME_STATES.READY;
         resetProjectileToHand();
-        showToast("Conversion failed while reading PDF text.");
+        showToast(
+          activeMode === "docx-to-pdf"
+            ? "Conversion failed while reading Word document."
+            : activeMode === "pptx-to-pdf"
+              ? "Conversion failed while reading PowerPoint presentation."
+              : "Conversion failed while reading PDF text."
+        );
         announce("Conversion failed.");
         return;
       }
@@ -1597,11 +2913,55 @@
         ...conversionOutput,
         url,
       };
+      const downloadLabelText =
+        activeMode === "docx-to-pdf" ||
+        activeMode === "pptx-to-pdf" ||
+        activeMode === "compress-pdf" ||
+        activeMode === "merge-pdf" ||
+        activeMode === "img-to-pdf"
+          ? "Download .pdf"
+          : activeMode === "pdf-to-pptx"
+            ? "Download .pptx"
+            : activeMode === "pdf-to-img"
+              ? "Download .zip"
+              : "Download .docx";
+      if (downloadBtnLabel) {
+        downloadBtnLabel.textContent = downloadLabelText;
+      }
+      if (activeMode === "merge-pdf") {
+        state.mergedCount = state.birdQueue.length;
+      }
       state.gameState = GAME_STATES.CONVERTED;
       setTargetOverlayVisible(true);
 
-      // Auto-download the converted .docx file
+      const box = state.targetBox;
+      addScore(
+        500,
+        box.x + box.width / 2,
+        box.y - 14,
+        activeMode === "merge-pdf" ? "ALL MERGED!" : "CONVERTED!",
+        "#34D399"
+      );
+
+      // Always download cleanly via object URL + sanitized filename
       triggerBlobDownload(url, conversionOutput.filename);
+
+      const doneMsg =
+        activeMode === "compress-pdf"
+          ? `Compressed PDF (${conversionOutput.compressionTarget || 60}% target, ${conversionOutput.savedPct}% smaller) & Downloaded!`
+          : activeMode === "merge-pdf"
+            ? `Merged ${conversionOutput.mergedFileCount} PDFs & Downloaded!`
+            : activeMode === "docx-to-pdf" || activeMode === "pptx-to-pdf"
+              ? "Converted to PDF & Downloaded!"
+              : activeMode === "img-to-pdf"
+                ? `Converted ${conversionOutput.imageCount} ${conversionOutput.imageCount === 1 ? "image" : "images"} to PDF & Downloaded!`
+                : activeMode === "pdf-to-pptx"
+                  ? "Converted to PPTX & Downloaded!"
+                  : activeMode === "pdf-to-img"
+                    ? "Converted to PNG ZIP & Downloaded!"
+                    : `Converted ${conversionOutput.filename} & Downloaded!`;
+      state.lastDoneMessage = doneMsg;
+      showToast(doneMsg, "info", 0);
       announce(
         `Conversion complete! ${conversionOutput.filename} downloaded. Download button is ready.`
       );
@@ -1614,6 +2974,7 @@
   function handleMiss(lastX, lastY) {
     if (state.gameState !== GAME_STATES.FLYING) return;
 
+    const genId = state.activeFlightGenId || flightGenerationId;
     state.gameState = GAME_STATES.MISSED;
     state.birdReaction = { mood: "SHOCKED", timer: 0 };
     SoundFX.playMiss();
@@ -1626,6 +2987,7 @@
       missToast.classList.add("animate");
     }
 
+    showToast("Missed — reloading bird onto slingshot...", "info", HITBOX.MISS_RELOAD_DELAY_MS);
     announce("Missed — Reloading PDF...");
 
     if (state.missReloadTimeoutId) clearTimeout(state.missReloadTimeoutId);
@@ -1635,11 +2997,13 @@
         missToast.classList.remove("animate");
         missToast.classList.add("hidden");
       }
+      if (genId !== flightGenerationId) return;
       if (state.gameState === GAME_STATES.MISSED && state.loadedPdf) {
         resetProjectileToHand();
         state.floatingNotice = null;
         state.birdReaction = { mood: "IDLE", timer: 0 };
         state.gameState = GAME_STATES.READY;
+        showToast(STEP_2_LOADED_HINT, "info", 0);
       }
     }, HITBOX.MISS_RELOAD_DELAY_MS);
   }
@@ -1675,6 +3039,9 @@
     state.aim.launchVx = launchVx;
     state.aim.launchVy = launchVy;
     state.aim.powerRatio = clamp(clampedDist / maxPull, 0, 1);
+    if (state.gameState === GAME_STATES.AIMING) {
+      SoundFX.playStretch(state.aim.powerRatio);
+    }
     state.aim.angleDeg = Math.round(
       (-Math.atan2(launchVy, Math.max(1, launchVx)) * 180) / Math.PI
     );
@@ -1728,14 +3095,28 @@
     const speed = Math.hypot(p.vx, p.vy);
     p.rotation += (1.6 + speed * PHYSICS.ANGULAR_SPIN_FACTOR) * dt;
 
-    // Forgiving collision: hitting any fortress block OR the "Get Word Documents" box
-    // triggers fortress collapse, debris shatter, and automatic .docx conversion!
+    const isIntermediateMerge =
+      currentMode === "merge-pdf" &&
+      state.birdQueue.length > 1 &&
+      state.mergedCount + 1 < state.birdQueue.length;
+
+    const projRadius = getEffectiveProjectileRadius();
+
+    // Forgiving collision: hitting any fortress block OR the target crate triggers conversion
+    // (or advances to the next queued bird in Merge PDF mode until the final bird hits!)
     for (const blk of state.fortressBlocks) {
       if (blk.destroyed || blk.falling) continue;
       const rect = { x: blk.x, y: blk.y, width: blk.w, height: blk.h };
-      if (circleIntersectsRect(p.x, p.y, HITBOX.PROJECTILE_RADIUS, rect)) {
-        triggerFortressCollapse(p.x, p.y, p.vx, p.vy, blk);
-        beginConversionSequence(p.x, p.y);
+      if (circleIntersectsRect(p.x, p.y, projRadius, rect)) {
+        if (isIntermediateMerge) {
+          blk.destroyed = true;
+          spawnBlockDebris(blk, p.vx, p.vy);
+          SoundFX.playShatter(blk.material);
+          handleIntermediateMergeHit(p.x, p.y);
+        } else {
+          triggerFortressCollapse(p.x, p.y, p.vx, p.vy, blk);
+          beginConversionSequence(p.x, p.y);
+        }
         return true;
       }
     }
@@ -1747,18 +3128,22 @@
       height: state.targetBox.height + HITBOX.TARGET_PADDING * 2,
     };
 
-    if (circleIntersectsRect(p.x, p.y, HITBOX.PROJECTILE_RADIUS, paddedBox)) {
-      triggerFortressCollapse(p.x, p.y, p.vx, p.vy, null);
-      beginConversionSequence(p.x, p.y);
+    if (circleIntersectsRect(p.x, p.y, projRadius, paddedBox)) {
+      if (isIntermediateMerge) {
+        handleIntermediateMergeHit(p.x, p.y);
+      } else {
+        triggerFortressCollapse(p.x, p.y, p.vx, p.vy, null);
+        beginConversionSequence(p.x, p.y);
+      }
       return true;
     }
 
     // Check off-screen miss (bottom, right, or left; high arcs above top fall back down!)
     const margin = HITBOX.SCREEN_OUT_MARGIN;
     if (
-      p.y - HITBOX.PROJECTILE_RADIUS > state.height + margin ||
-      p.x - HITBOX.PROJECTILE_RADIUS > state.width + margin ||
-      p.x + HITBOX.PROJECTILE_RADIUS < -margin
+      p.y - projRadius > state.height + margin ||
+      p.x - projRadius > state.width + margin ||
+      p.x + projRadius < -margin
     ) {
       handleMiss(p.x, p.y);
       return true;
@@ -1768,6 +3153,8 @@
   }
 
   function launchProjectile(startX, startY, vx, vy) {
+    flightGenerationId += 1;
+    state.activeFlightGenId = flightGenerationId;
     state.gameState = GAME_STATES.FLYING;
     state.birdReaction = { mood: "IDLE", timer: 0 };
     state.projectile.x = startX;
@@ -1804,8 +3191,9 @@
 
   function isPointInPlatform(x, y) {
     const pad = state.launchpad;
-    const charLeft = state.character.x - 36;
-    const charTop = state.character.y - 94;
+    const sc = state.uiScale || 1;
+    const charLeft = state.character.x - 36 * sc;
+    const charTop = state.character.y - 94 * sc;
     const inPlat =
       x >= pad.x - 8 &&
       x <= pad.x + pad.width + 8 &&
@@ -1831,12 +3219,15 @@
 
   function isPointInAimHandle(x, y, isTouch = false) {
     const anchor = state.slingshotAnchor;
-    const grabRadius = isTouch ? HITBOX.AIM_GRAB_RADIUS_TOUCH : HITBOX.AIM_GRAB_RADIUS;
-    const charRadius = isTouch ? 72 : 50;
+    const sc = state.uiScale || 1;
+    const grabRadius = isTouch
+      ? HITBOX.AIM_GRAB_RADIUS_TOUCH
+      : Math.max(52, HITBOX.AIM_GRAB_RADIUS * sc);
+    const charRadius = isTouch ? 72 : Math.max(36, 50 * sc);
     const distAnchor = Math.hypot(x - anchor.x, y - anchor.y);
     const distChar = Math.hypot(
       x - state.character.x,
-      y - (state.character.y - 26)
+      y - (state.character.y - 26 * sc)
     );
     return distAnchor <= grabRadius || distChar <= charRadius;
   }
@@ -1889,15 +3280,22 @@
   function finishActiveAim() {
     state.aim.pointerId = null;
 
+    const pullVectorX = state.aim.pullX - state.slingshotAnchor.x;
     const pullDist = Math.hypot(
-      state.slingshotAnchor.x - state.aim.pullX,
-      state.slingshotAnchor.y - state.aim.pullY
+      pullVectorX,
+      state.aim.pullY - state.slingshotAnchor.y
+    );
+    const minPull = Math.min(
+      PHYSICS.MIN_PULL_DISTANCE,
+      getEffectiveMaxPull() * 0.48
     );
 
-    if (pullDist < PHYSICS.MIN_PULL_DISTANCE) {
+    if (pullDist < minPull || pullVectorX >= -10) {
       state.gameState = GAME_STATES.READY;
       resetProjectileToHand();
       canvas.style.cursor = "grab";
+      showToast("Pull further back to fire!", "error", 2200);
+      announce("Pull further back to fire!");
       return;
     }
 
@@ -1910,19 +3308,22 @@
     canvas.style.cursor = "default";
   }
 
-  // Mouse & Pen Pointer Events (touch handled separately with { passive: false })
+  // Unified Pointer Events across Mouse, Touch & Stylus
   canvas.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "touch") return;
-    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const isTouch = e.pointerType !== "mouse";
     const pos = getCanvasCoords(e.clientX, e.clientY);
-    const startedAim = handleArenaPress(pos, e.pointerId, false);
+    const startedAim = handleArenaPress(pos, e.pointerId, isTouch);
     if (startedAim) {
-      canvas.setPointerCapture(e.pointerId);
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (_) {
+        // Ignore environments without active pointer capture
+      }
     }
   });
 
   canvas.addEventListener("pointermove", (e) => {
-    if (e.pointerType === "touch") return;
     const pos = getCanvasCoords(e.clientX, e.clientY);
 
     if (
@@ -1936,7 +3337,9 @@
       return;
     }
 
-    // Update hover cursors cleanly
+    if (e.pointerType !== "mouse") return;
+
+    // Update hover cursors cleanly for mouse pointers
     if (state.gameState === GAME_STATES.WAITING_FOR_PDF) {
       state.hoverTarget = isPointInPlatform(pos.x, pos.y) ? "platform" : null;
       canvas.style.cursor = state.hoverTarget ? "pointer" : "default";
@@ -1963,93 +3366,332 @@
   });
 
   function finishAimPointer(e) {
-    if (e.pointerType === "touch") return;
     if (
       state.gameState !== GAME_STATES.AIMING ||
       e.pointerId !== state.aim.pointerId
     ) {
       return;
     }
-    if (canvas.hasPointerCapture(e.pointerId)) {
-      canvas.releasePointerCapture(e.pointerId);
+    try {
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+    } catch (_) {
+      // Ignore pointer capture release edge cases
     }
     finishActiveAim();
   }
 
   canvas.addEventListener("pointerup", finishAimPointer);
   canvas.addEventListener("pointercancel", finishAimPointer);
+  canvas.addEventListener("mouseleave", () => {
+    if (state.gameState !== GAME_STATES.AIMING) {
+      state.hoverTarget = null;
+      canvas.style.cursor = "default";
+    }
+  });
 
-  // Mobile Touch Support ({ passive: false } prevents page scroll / pull-to-refresh)
-  canvas.addEventListener(
-    "touchstart",
-    (e) => {
-      if (!e.changedTouches || !e.changedTouches.length) return;
-      const touch = e.changedTouches[0];
-      const pos = getCanvasCoords(touch.clientX, touch.clientY);
-
-      if (
-        isPointInAimHandle(pos.x, pos.y, true) ||
-        isPointInPlatform(pos.x, pos.y)
-      ) {
-        e.preventDefault();
-      }
-      handleArenaPress(pos, `touch-${touch.identifier}`, true);
-    },
-    { passive: false }
-  );
-
-  canvas.addEventListener(
-    "touchmove",
-    (e) => {
-      if (
-        state.gameState !== GAME_STATES.AIMING ||
-        typeof state.aim.pointerId !== "string" ||
-        !state.aim.pointerId.startsWith("touch-")
-      ) {
-        return;
-      }
-
-      const touchId = Number(state.aim.pointerId.slice(6));
-      const touch = Array.from(e.touches).find((t) => t.identifier === touchId);
-      if (!touch) return;
-
-      e.preventDefault();
-      const pos = getCanvasCoords(touch.clientX, touch.clientY);
-      computeAimFromPointer(pos.x, pos.y);
-      state.projectile.x = state.aim.pullX;
-      state.projectile.y = state.aim.pullY;
-    },
-    { passive: false }
-  );
-
-  function finishAimTouch(e) {
-    if (
-      state.gameState !== GAME_STATES.AIMING ||
-      typeof state.aim.pointerId !== "string" ||
-      !state.aim.pointerId.startsWith("touch-")
-    ) {
+  function setMode(mode) {
+    if (isStateLocked()) {
+      showToast("Wait for launch/conversion to finish");
+      announce("Wait for launch or conversion to finish before switching modes.");
       return;
     }
 
-    const touchId = Number(state.aim.pointerId.slice(6));
-    const ended = Array.from(e.changedTouches).find((t) => t.identifier === touchId);
-    if (!ended) return;
+    let nextMode = currentMode;
+    if (mode === "word-mode") {
+      // If currently on pdf-to-docx, toggle to docx-to-pdf; otherwise switch cleanly to pdf-to-docx
+      nextMode = currentMode === "pdf-to-docx" ? "docx-to-pdf" : "pdf-to-docx";
+    } else if (mode === "ppt-mode") {
+      // If currently on pdf-to-pptx, toggle to pptx-to-pdf; otherwise switch cleanly to pdf-to-pptx
+      nextMode = currentMode === "pdf-to-pptx" ? "pptx-to-pdf" : "pdf-to-pptx";
+    } else if (mode === "img-mode") {
+      // If currently on pdf-to-img, toggle to img-to-pdf; otherwise switch cleanly to pdf-to-img
+      nextMode = currentMode === "pdf-to-img" ? "img-to-pdf" : "pdf-to-img";
+    } else if (
+      mode === "compress-pdf" ||
+      mode === "merge-pdf" ||
+      mode === "pdf-to-docx" ||
+      mode === "docx-to-pdf" ||
+      mode === "pdf-to-pptx" ||
+      mode === "pptx-to-pdf" ||
+      mode === "pdf-to-img" ||
+      mode === "img-to-pdf"
+    ) {
+      nextMode = mode;
+    } else {
+      return;
+    }
 
-    e.preventDefault();
-    finishActiveAim();
+    flightGenerationId += 1;
+    state.activeFlightGenId = flightGenerationId;
+    currentMode = nextMode;
+    wordReversed = currentMode === "docx-to-pdf";
+    pptReversed = currentMode === "pptx-to-pdf";
+    imgReversed = currentMode === "img-to-pdf";
+
+    const isWordToPdf = currentMode === "docx-to-pdf";
+    const isPdfToPpt = currentMode === "pdf-to-pptx";
+    const isPptToPdf = currentMode === "pptx-to-pdf";
+    const isCompressPdf = currentMode === "compress-pdf";
+    const isPdfToImg = currentMode === "pdf-to-img";
+    const isImgToPdf = currentMode === "img-to-pdf";
+    const isMergePdf = currentMode === "merge-pdf";
+    const isWordActive = currentMode === "pdf-to-docx" || isWordToPdf;
+    const isPptActive = isPdfToPpt || isPptToPdf;
+    const isImgActive = isPdfToImg || isImgToPdf;
+
+    if (btnWordMode) {
+      btnWordMode.classList.toggle("active", isWordActive);
+      btnWordMode.classList.toggle("reversed", isWordToPdf);
+      const dirTextEl = btnWordMode.querySelector(".pill-dir-text");
+      if (dirTextEl) {
+        dirTextEl.textContent = isWordToPdf ? "Word \u2192 PDF" : "PDF \u2192 Word";
+      } else {
+        btnWordMode.textContent = isWordToPdf ? "Word \u2192 PDF" : "PDF \u2192 Word";
+      }
+    }
+    if (btnPptMode) {
+      btnPptMode.classList.toggle("active", isPptActive);
+      btnPptMode.classList.toggle("reversed", isPptToPdf);
+      const dirTextEl = btnPptMode.querySelector(".pill-dir-text");
+      if (dirTextEl) {
+        dirTextEl.textContent = isPptToPdf ? "PPT \u2192 PDF" : "PDF \u2192 PPT";
+      } else {
+        btnPptMode.textContent = isPptToPdf ? "PPT \u2192 PDF" : "PDF \u2192 PPT";
+      }
+    }
+    if (btnImgMode) {
+      btnImgMode.classList.toggle("active", isImgActive);
+      btnImgMode.classList.toggle("reversed", isImgToPdf);
+      const dirTextEl = btnImgMode.querySelector(".pill-dir-text");
+      if (dirTextEl) {
+        dirTextEl.textContent = isImgToPdf ? "IMG \u2192 PDF" : "PDF \u2192 IMG";
+      } else {
+        btnImgMode.textContent = isImgToPdf ? "IMG \u2192 PDF" : "PDF \u2192 IMG";
+      }
+    }
+    if (btnCompressPdf) {
+      btnCompressPdf.classList.toggle("active", isCompressPdf);
+    }
+    if (btnMergePdf) {
+      btnMergePdf.classList.toggle("active", isMergePdf);
+    }
+    if (compressionSettings) {
+      compressionSettings.style.display = isCompressPdf ? "flex" : "none";
+      if (isCompressPdf) {
+        syncCompressionSliderUI();
+        syncCompressionSettingsPosition();
+      }
+    }
+
+    pdfFileInput.multiple = isMergePdf || isImgToPdf;
+    pdfFileInput.accept = isWordToPdf
+      ? ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      : isPptToPdf
+        ? ".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        : isImgToPdf
+          ? "image/png,image/jpeg,image/webp"
+          : ".pdf,application/pdf";
+    pdfFileInput.setAttribute(
+      "aria-label",
+      isWordToPdf
+        ? "Upload Word .docx file"
+        : isPptToPdf
+          ? "Upload PowerPoint .pptx file"
+          : isMergePdf
+            ? "Upload 2 to 10 PDF files to merge"
+            : isImgToPdf
+              ? "Upload PNG, JPEG, or WebP images"
+              : "Upload PDF file"
+    );
+    if (downloadBtnLabel) {
+      downloadBtnLabel.textContent =
+        isWordToPdf || isPptToPdf || isCompressPdf || isMergePdf || isImgToPdf
+          ? "Download .pdf"
+          : isPdfToPpt
+            ? "Download .pptx"
+            : isPdfToImg
+              ? "Download .zip"
+              : "Download .docx";
+    }
+
+    if (state.missReloadTimeoutId) {
+      clearTimeout(state.missReloadTimeoutId);
+      state.missReloadTimeoutId = null;
+    }
+    if (missToast) {
+      missToast.classList.remove("animate");
+      missToast.classList.add("hidden");
+    }
+
+    clearConvertedResult();
+    state.lastDoneMessage = "";
+    state.loadedPdf = null;
+    state.birdQueue = [];
+    state.mergedCount = 0;
+    state.imageQueue = [];
+    state.crateReaction = { shakeTimer: 0, stackTimer: 0 };
+    state.aim.pointerId = null;
+    state.floatingNotice = null;
+    state.conversionProgress = 0;
+    state.conversionError = null;
+    state.birdReaction = { mood: "IDLE", timer: 0 };
+    state.gameState = GAME_STATES.WAITING_FOR_PDF;
+    showDefaultHint();
+    resetProjectileToHand();
+    pickRandomFortressPreset();
+
+    console.log("Mode set to:", currentMode);
+    announce(
+      isWordToPdf
+        ? "Switched to Word to PDF mode. Click or drop a .docx file on the left platform."
+        : isPptToPdf
+          ? "Switched to PPT to PDF mode. Click or drop a .pptx file on the left platform."
+          : isPdfToPpt
+            ? "Switched to PDF to PowerPoint mode. Click or drop a .pdf file on the left platform."
+            : isCompressPdf
+              ? "Switched to Compress PDF mode. Click or drop a .pdf file on the left platform."
+              : isMergePdf
+                ? "Switched to Merge PDF mode. Click or drop 2 to 10 .pdf files on the left platform."
+                : isPdfToImg
+                  ? "Switched to PDF to Images mode. Click or drop a .pdf file on the left platform."
+                  : isImgToPdf
+                    ? "Switched to Images to PDF mode. Click or drop image files on the left platform."
+                    : "Switched to PDF to Word mode. Click or drop a .pdf file on the left platform."
+    );
+    render(performance.now());
   }
 
-  canvas.addEventListener("touchend", finishAimTouch, { passive: false });
-  canvas.addEventListener("touchcancel", finishAimTouch, { passive: false });
+  function syncCompressionSliderUI() {
+    if (compressPercentText) {
+      compressPercentText.textContent = `${compressTargetPercent}%`;
+    }
+    if (compressRangeSlider) {
+      compressRangeSlider.value = String(compressTargetPercent);
+      const fillPct = clamp(((compressTargetPercent - 20) / 75) * 100, 0, 100);
+      compressRangeSlider.style.setProperty("--slider-pct", `${fillPct.toFixed(1)}%`);
+    }
+  }
+
+  if (compressRangeSlider) {
+    syncCompressionSliderUI();
+    compressRangeSlider.addEventListener("input", () => {
+      if (isStateLocked()) {
+        syncCompressionSliderUI();
+        showToast("Wait for launch/conversion to finish");
+        return;
+      }
+      compressTargetPercent = clamp(Number(compressRangeSlider.value) || 60, 20, 95);
+      syncCompressionSliderUI();
+    });
+    compressRangeSlider.addEventListener("change", () => {
+      if (isStateLocked()) {
+        syncCompressionSliderUI();
+        return;
+      }
+      announce(`Target file size set to ${compressTargetPercent} percent.`);
+    });
+  }
+
+  function syncMuteButtonUI() {
+    const isMuted = SoundFX.isMuted();
+    if (btnMuteToggle) {
+      btnMuteToggle.classList.toggle("muted", isMuted);
+      btnMuteToggle.setAttribute("aria-pressed", String(isMuted));
+      btnMuteToggle.setAttribute(
+        "title",
+        isMuted ? "Unmute Sound Effects" : "Mute Sound Effects"
+      );
+      btnMuteToggle.setAttribute(
+        "aria-label",
+        isMuted ? "Unmute Sound Effects" : "Mute Sound Effects"
+      );
+    }
+    if (iconSoundOn) {
+      iconSoundOn.style.display = isMuted ? "none" : "block";
+    }
+    if (iconSoundOff) {
+      iconSoundOff.style.display = isMuted ? "block" : "none";
+    }
+  }
+
+  syncMuteButtonUI();
+  if (btnMuteToggle) {
+    btnMuteToggle.addEventListener("click", () => {
+      const nextMuted = SoundFX.toggleMute();
+      syncMuteButtonUI();
+      announce(nextMuted ? "Sound effects muted." : "Sound effects unmuted.");
+    });
+  }
+
+  function syncThemeToggleUI() {
+    const night = Boolean(state.isNightSky);
+    document.body.classList.toggle("night-sky", night);
+    if (btnThemeToggle) {
+      btnThemeToggle.classList.toggle("night", night);
+      btnThemeToggle.setAttribute("aria-pressed", String(night));
+      btnThemeToggle.setAttribute(
+        "title",
+        night ? "Switch to Daytime Sky" : "Switch to Starry Night Sky"
+      );
+      btnThemeToggle.setAttribute(
+        "aria-label",
+        night ? "Switch to Daytime Sky" : "Switch to Starry Night Sky"
+      );
+    }
+    if (iconMoon) {
+      iconMoon.style.display = night ? "none" : "block";
+    }
+    if (iconSun) {
+      iconSun.style.display = night ? "block" : "none";
+    }
+  }
+
+  syncThemeToggleUI();
+  if (btnThemeToggle) {
+    btnThemeToggle.addEventListener("click", () => {
+      SoundFX.unlock();
+      SoundFX.playUiClick();
+      state.isNightSky = !state.isNightSky;
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(THEME_STORAGE_KEY, state.isNightSky ? "night" : "day");
+        }
+      } catch (_) { /* storage unavailable */ }
+      syncThemeToggleUI();
+      announce(state.isNightSky ? "Switched to Starry Night Sky." : "Switched to Daytime Sky.");
+      render(performance.now());
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("#btnWordMode, #btnPptMode, #btnImgMode, #btnCompressPdf, #btnMergePdf, .pill-btn");
+    if (!btn) return;
+    SoundFX.unlock();
+    SoundFX.playUiClick();
+    if (btn.id === "btnWordMode") {
+      setMode("word-mode");
+    } else if (btn.id === "btnPptMode") {
+      setMode("ppt-mode");
+    } else if (btn.id === "btnImgMode" || btn.dataset.category === "img") {
+      setMode("img-mode");
+    } else {
+      setMode(btn.dataset.mode || "compress-pdf");
+    }
+  });
 
   // File Picker
   pdfFileInput.addEventListener("change", (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (file) {
-      handlePdfUpload(file);
-    }
+    const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
     // Reset input so re-selecting the same file still fires 'change'
     pdfFileInput.value = "";
+    if (selectedFiles.length === 0) return;
+    if (isStateLocked()) {
+      showToast("Wait for launch/conversion to finish");
+      return;
+    }
+    handlePdfUpload(selectedFiles);
   });
 
   // Drag-and-Drop onto the Left Platform / Arena
@@ -2079,18 +3721,26 @@
     state.isFileDragOver = false;
     SoundFX.unlock();
 
-    const files = e.dataTransfer && e.dataTransfer.files;
-    if (files && files.length > 0) {
-      handlePdfUpload(files[0]);
+    if (isStateLocked()) {
+      showToast("Wait for launch/conversion to finish");
+      return;
+    }
+
+    const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (files.length > 0) {
+      handlePdfUpload(files);
     }
   });
 
-  // Download .docx Button over Target Box
-  downloadDocxBtn.addEventListener("click", () => {
+  // Download Button over Target Box
+  function handleDownloadButtonClick() {
     if (!state.convertedResult) return;
     SoundFX.unlock();
     triggerBlobDownload(state.convertedResult.url, state.convertedResult.filename);
-  });
+  }
+  if (downloadDocxBtn) {
+    downloadDocxBtn.addEventListener("click", handleDownloadButtonClick);
+  }
 
   // Keyboard Accessibility Support on Arena Canvas
   canvas.addEventListener("keydown", (e) => {
@@ -2175,18 +3825,53 @@
   }
 
   function drawBackground() {
-    // Sky-blue fallback while background image loads
+    const w = state.width;
+    const h = state.height;
+    if (state.isNightSky) {
+      // Deep midnight starry gradient sky (oversized for camera screen shake)
+      const skyGrad = ctx.createLinearGradient(0, -16, 0, h + 16);
+      skyGrad.addColorStop(0.0, "#020617");
+      skyGrad.addColorStop(0.45, "#0B132B");
+      skyGrad.addColorStop(0.82, "#172554");
+      skyGrad.addColorStop(1.0, "#1E293B");
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(-16, -16, w + 32, h + 32);
+
+      // Subtle moonlit horizon hills along the bottom
+      ctx.fillStyle = "#0F172A";
+      ctx.beginPath();
+      ctx.moveTo(-16, h + 16);
+      ctx.lineTo(-16, h * 0.82);
+      ctx.quadraticCurveTo(w * 0.28, h * 0.72, w * 0.58, h * 0.80);
+      ctx.quadraticCurveTo(w * 0.84, h * 0.86, w + 16, h * 0.76);
+      ctx.lineTo(w + 16, h + 16);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "#091E2C";
+      ctx.beginPath();
+      ctx.moveTo(-16, h + 16);
+      ctx.lineTo(-16, h * 0.88);
+      ctx.quadraticCurveTo(w * 0.22, h * 0.83, w * 0.50, h * 0.89);
+      ctx.quadraticCurveTo(w * 0.80, h * 0.94, w + 16, h * 0.86);
+      ctx.lineTo(w + 16, h + 16);
+      ctx.closePath();
+      ctx.fill();
+      return;
+    }
+
+    // Sky-blue fallback while background image loads (oversized 16px margin for camera screen shake)
     ctx.fillStyle = THEME.BG;
-    ctx.fillRect(0, 0, state.width, state.height);
+    ctx.fillRect(-16, -16, w + 32, h + 32);
 
     if (bgImg.complete && bgImg.naturalWidth > 0) {
-      ctx.drawImage(bgImg, 0, 0, state.width, state.height);
+      ctx.drawImage(bgImg, -16, -16, w + 32, h + 32);
     }
   }
 
   /**
-   * Renders subtle animated sky details (warm top-left sun, drifting fluffy
-   * clouds, and occasional distant birds) behind all gameplay elements.
+   * Renders subtle animated sky details (daytime sun & clouds OR starry night sky,
+   * twinkling stars, glowing crescent moon, and drifting moonlit clouds).
    */
   function drawSkyDetails(nowSec) {
     const w = state.width;
@@ -2196,9 +3881,106 @@
     ctx.save();
     ctx.shadowBlur = 0;
 
+    if (state.isNightSky) {
+      // 1. Twinkling starfield across upper night sky
+      for (const star of state.stars) {
+        const sx = star.x * w;
+        const sy = star.y * h;
+        const twinkle = 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(nowSec * star.twinkleSpeed + star.phase));
+        ctx.globalAlpha = clamp(star.alpha * twinkle, 0.12, 1);
+        ctx.fillStyle = star.color;
+        ctx.beginPath();
+        ctx.arc(sx, sy, star.r, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (star.sparkle) {
+          const arm = star.r * 2.8 * twinkle;
+          ctx.strokeStyle = star.color;
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(sx - arm, sy);
+          ctx.lineTo(sx + arm, sy);
+          ctx.moveTo(sx, sy - arm);
+          ctx.lineTo(sx, sy + arm);
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+
+      // 2. Luminous crescent moon top-left with feathered radial aura
+      const moonX = w * 0.14;
+      const moonY = Math.max(96, Math.min(138, h * 0.18));
+      const moonR = isNarrow ? 24 : 32;
+      const auraR = moonR * 4.4;
+      const moonAura = ctx.createRadialGradient(moonX, moonY, moonR * 0.4, moonX, moonY, auraR);
+      moonAura.addColorStop(0.0, "rgba(254, 249, 195, 0.28)");
+      moonAura.addColorStop(0.45, "rgba(186, 230, 253, 0.10)");
+      moonAura.addColorStop(1.0, "rgba(15, 23, 42, 0)");
+      ctx.fillStyle = moonAura;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, auraR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crescent silhouette using smooth intersecting arcs over any sky stars
+      ctx.save();
+      ctx.translate(moonX, moonY);
+      ctx.rotate(-0.35);
+      ctx.fillStyle = "#FEF9C3";
+      ctx.beginPath();
+      ctx.arc(0, 0, moonR, Math.PI * 0.5, Math.PI * 1.5, false);
+      ctx.quadraticCurveTo(-moonR * 0.18, 0, 0, moonR);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // 3. Soft moonlit night clouds
+      const cloudScaleFactor = isNarrow ? 0.78 : 1;
+      ctx.fillStyle = "rgba(30, 41, 59, 0.54)";
+      for (const cloud of state.skyClouds) {
+        const cx = cloud.x;
+        const cy = h * cloud.yRatio;
+        const sc = cloud.scale * cloudScaleFactor;
+
+        ctx.beginPath();
+        for (const puff of cloud.puffs) {
+          const px = cx + puff.dx * sc;
+          const py = cy + puff.dy * sc;
+          const pr = puff.r * sc;
+          ctx.moveTo(px + pr, py);
+          ctx.arc(px, py, pr, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
+
+      // 4. Silhouetted night flock
+      const flock = state.skyFlock;
+      if (flock.active && flock.birds.length > 0) {
+        const baseY = h * flock.yRatio;
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.46)";
+        ctx.lineWidth = 1.6;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        for (const bird of flock.birds) {
+          const bx = flock.x + bird.dx;
+          const by = baseY + bird.dy;
+          const wingLift = Math.sin(nowSec * bird.flapSpeed + bird.flapPhase) * (bird.size * 0.45);
+          const span = bird.size;
+          ctx.beginPath();
+          ctx.moveTo(bx - span, by - span * 0.35 + wingLift);
+          ctx.quadraticCurveTo(bx - span * 0.45, by - span * 0.55 + wingLift * 0.5, bx, by);
+          ctx.quadraticCurveTo(bx + span * 0.45, by - span * 0.55 + wingLift * 0.5, bx + span, by - span * 0.35 + wingLift);
+          ctx.stroke();
+        }
+      }
+
+      ctx.restore();
+      return;
+    }
+
     // 1. Top-left atmospheric radial sunlight glow & subtle diagonal sunbeams
     const sunX = w * 0.12;
-    const sunY = Math.min(75, h * 0.18);
+    const sunY = Math.max(92, Math.min(132, h * 0.165));
     const sunRadius = isNarrow ? 155 : 235;
 
     // Subtle diagonal sunbeams fanning downward and right, fading before mid-screen
@@ -2298,9 +4080,11 @@
     ctx.shadowBlur = 0;
 
     // Sturdy wooden support posts extending down into the grass
-    const pillarW = 18;
-    const pillarLeftX = pad.x + 22;
-    const pillarRightX = pad.x + pad.width - 22 - pillarW;
+    const sc = state.uiScale || 1;
+    const pillarW = Math.round(18 * sc);
+    const pillarInset = Math.round(20 * sc);
+    const pillarLeftX = pad.x + pillarInset;
+    const pillarRightX = pad.x + pad.width - pillarInset - pillarW;
     const pillarH = state.height - (pad.y + pad.height);
 
     ctx.fillStyle = THEME.WOOD_DARK;
@@ -2341,24 +4125,81 @@
     ctx.stroke();
 
     drawRoundedRect(pad.x, pad.y, pad.width, pad.height, 8);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = isDropHighlight || isHover ? "#1e293b" : THEME.WOOD_DARK;
+    ctx.lineWidth = isDropHighlight ? 2.4 : 1.5;
+    ctx.strokeStyle = isDropHighlight
+      ? "#38BDF8"
+      : isHover
+        ? "#93C5FD"
+        : THEME.WOOD_DARK;
     ctx.stroke();
 
+    // Dashed drop-zone outline when idle/hovering, or glowing animated dashed outline on dragover
+    if (
+      isDropHighlight ||
+      state.gameState === GAME_STATES.WAITING_FOR_PDF ||
+      isHover
+    ) {
+      ctx.save();
+      if (isDropHighlight) {
+        drawRoundedRect(pad.x - 4, pad.y - 4, pad.width + 8, pad.height + 8, 10);
+        ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+        ctx.fill();
+        ctx.strokeStyle = "#38BDF8";
+        ctx.lineWidth = 2.6;
+        ctx.setLineDash([7, 4]);
+        ctx.lineDashOffset = -(nowSec * 32);
+        ctx.stroke();
+      } else {
+        drawRoundedRect(pad.x + 4, pad.y + 4, pad.width - 8, pad.height - 8, 6);
+        ctx.strokeStyle = isHover
+          ? "rgba(248, 250, 252, 0.85)"
+          : "rgba(248, 250, 252, 0.36)";
+        ctx.lineWidth = isHover ? 1.8 : 1.2;
+        ctx.setLineDash([5, 4]);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // Platform labels cleanly inside the wooden platform:
-    // Top line: bold white "Insert PDF" (or "Drop PDF Here!")
-    // Bottom line: smaller muted cream "Click or drop .pdf"
+    const isWordToPdf = currentMode === "docx-to-pdf";
+    const isPptToPdf = currentMode === "pptx-to-pdf";
+    const isMergePdf = currentMode === "merge-pdf";
+    const isImgToPdf = currentMode === "img-to-pdf";
     const isCompactPad = pad.width < 135;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#ffffff";
     ctx.font = `700 ${isCompactPad ? 12 : 14}px "Space Grotesk", "Inter", sans-serif`;
-    const labelText = isDropHighlight ? "Drop PDF Here!" : "Insert PDF";
-    ctx.fillText(labelText, pad.x + pad.width / 2, pad.y + pad.height * 0.36);
+    const labelText = isDropHighlight
+      ? "Drop file here!"
+      : isWordToPdf
+        ? "Insert Word"
+        : isPptToPdf
+          ? "Insert PPT"
+          : isMergePdf
+            ? "Insert 2\u201310 PDFs"
+            : isImgToPdf
+              ? "Insert Images"
+              : "Insert PDF";
+    ctx.fillText(labelText, pad.x + pad.width / 2, pad.y + pad.height * 0.36, pad.width - 12);
 
     ctx.fillStyle = "#F5E6D3";
     ctx.font = `500 ${isCompactPad ? 10 : 11}px "Inter", sans-serif`;
-    ctx.fillText("Click or drop .pdf", pad.x + pad.width / 2, pad.y + pad.height * 0.72);
+    ctx.fillText(
+      isWordToPdf
+        ? "Click or drop .docx"
+        : isPptToPdf
+          ? "Click or drop .pptx"
+          : isMergePdf
+            ? "Click or drop multiple .pdf files"
+            : isImgToPdf
+              ? "Click or drop .jpg / .png"
+              : "Click or drop .pdf",
+      pad.x + pad.width / 2,
+      pad.y + pad.height * 0.72,
+      pad.width - 12
+    );
 
     ctx.restore();
   }
@@ -2400,8 +4241,84 @@
     // Tapered wooden trunk + back (left/taller) fork branch
     drawWoodenTrunkAndBackFork(geom);
 
-    // --- Classic Angry Birds Red Character standing on platform (facing right) ---
+    // Draw remaining queued birds lined up neatly behind the slingshot in Merge PDF mode
+    if (
+      currentMode === "merge-pdf" &&
+      state.birdQueue.length > 0 &&
+      state.gameState !== GAME_STATES.CONVERTED
+    ) {
+      drawQueuedMergeBirds(nowSec);
+    }
+
+    // --- Classic Angry Birds Character standing on platform (mode-aware palette) ---
+    const modePalettes = {
+      "docx-to-pdf": {
+        highlight: "#3B82F6",
+        body: "#2563EB",
+        shadow: "#1D4ED8",
+        belly: "#DBEAFE",
+        bellyShadow: "rgba(147, 197, 253, 0.35)",
+        spot: "#1E40AF",
+        socket: "rgba(30, 58, 138, 0.42)",
+      },
+      "pptx-to-pdf": {
+        highlight: "#FB923C",
+        body: "#EA580C",
+        shadow: "#C2410C",
+        belly: "#FFEDD5",
+        bellyShadow: "rgba(253, 186, 116, 0.32)",
+        spot: "#9A3412",
+        socket: "rgba(154, 52, 18, 0.42)",
+      },
+      "compress-pdf": {
+        highlight: "#10B981",
+        body: "#059669",
+        shadow: "#047857",
+        belly: "#D1FAE5",
+        bellyShadow: "rgba(110, 231, 183, 0.35)",
+        spot: "#065F46",
+        socket: "rgba(6, 95, 70, 0.42)",
+      },
+      "merge-pdf": {
+        highlight: "#F59E0B",
+        body: "#D97706",
+        shadow: "#B45309",
+        belly: "#FEF3C7",
+        bellyShadow: "rgba(253, 230, 138, 0.35)",
+        spot: "#92400E",
+        socket: "rgba(146, 64, 14, 0.42)",
+      },
+      "pdf-to-img": {
+        highlight: "#6366F1",
+        body: "#4F46E5",
+        shadow: "#3730A3",
+        belly: "#E0E7FF",
+        bellyShadow: "rgba(165, 180, 252, 0.35)",
+        spot: "#312E81",
+        socket: "rgba(49, 46, 129, 0.42)",
+      },
+      "img-to-pdf": {
+        highlight: "#22D3EE",
+        body: "#0891B2",
+        shadow: "#0E7490",
+        belly: "#CFFAFE",
+        bellyShadow: "rgba(165, 243, 252, 0.35)",
+        spot: "#155E75",
+        socket: "rgba(21, 94, 117, 0.42)",
+      },
+    };
+    const birdPalette = modePalettes[currentMode] || {
+      highlight: "#EF4444",
+      body: "#D92626",
+      shadow: "#991B1B",
+      belly: "#E6C7A8",
+      bellyShadow: "rgba(180, 140, 100, 0.25)",
+      spot: "#B91C1C",
+      socket: "rgba(153, 27, 27, 0.45)",
+    };
+
     const R = 24;
+    const charScale = state.uiScale || 1;
     const cx = char.x + shockShakeX;
     const cy = char.y - R + idleBob - jumpOffset;
 
@@ -2415,6 +4332,9 @@
 
     ctx.save();
     ctx.shadowBlur = 0;
+    ctx.translate(char.x, char.y);
+    ctx.scale(charScale, charScale);
+    ctx.translate(-char.x, -char.y);
     ctx.translate(cx, char.y - jumpOffset);
     ctx.rotate(leanAngle);
     ctx.translate(-cx, -(char.y - jumpOffset));
@@ -2450,9 +4370,9 @@
       ctx.translate(cf.x, cf.y);
       ctx.rotate(cf.rot);
       const cGrad = ctx.createLinearGradient(-cf.rx, -cf.ry, cf.rx, cf.ry);
-      cGrad.addColorStop(0, "#EF4444");
-      cGrad.addColorStop(0.6, "#D92626");
-      cGrad.addColorStop(1, "#991B1B");
+      cGrad.addColorStop(0, birdPalette.highlight);
+      cGrad.addColorStop(0.6, birdPalette.body);
+      cGrad.addColorStop(1, birdPalette.shadow);
       ctx.fillStyle = cGrad;
       ctx.beginPath();
       ctx.ellipse(-cf.rx * 0.45, 0, cf.rx, cf.ry, 0, 0, Math.PI * 2);
@@ -2469,9 +4389,9 @@
       cy,
       R + 2
     );
-    bodyGrad.addColorStop(0, "#EF4444");
-    bodyGrad.addColorStop(0.55, "#D92626");
-    bodyGrad.addColorStop(1, "#991B1B");
+    bodyGrad.addColorStop(0, birdPalette.highlight);
+    bodyGrad.addColorStop(0.55, birdPalette.body);
+    bodyGrad.addColorStop(1, birdPalette.shadow);
 
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
@@ -2484,20 +4404,20 @@
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.clip();
 
-    // 4. Curved warm tan/cream belly patch (#E6C7A8) along lower front curve
-    ctx.fillStyle = "#E6C7A8";
+    // 4. Curved belly patch along lower front curve
+    ctx.fillStyle = birdPalette.belly;
     ctx.beginPath();
     ctx.ellipse(cx + 6, cy + R * 0.84, R * 0.9, R * 0.56, -0.08, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle warm shadow along very bottom of belly
-    ctx.fillStyle = "rgba(180, 140, 100, 0.25)";
+    // Subtle shadow along very bottom of belly
+    ctx.fillStyle = birdPalette.bellyShadow;
     ctx.beginPath();
     ctx.ellipse(cx + 6, cy + R * 1.04, R * 0.92, R * 0.38, -0.08, 0, Math.PI * 2);
     ctx.fill();
 
-    // 5. Two subtle darker-red oval spots (#B91C1C) on left cheek
-    ctx.fillStyle = "#B91C1C";
+    // 5. Two subtle darker cheek oval spots on left cheek
+    ctx.fillStyle = birdPalette.spot;
     ctx.save();
     ctx.translate(cx - 13.5, cy + 5.5);
     ctx.rotate(-0.35);
@@ -2521,8 +4441,8 @@
     const leftEye = { x: cx + 2.5, y: eyeY, rx: 5.8, ry: 6.2 };
     const rightEye = { x: cx + 13, y: eyeY - 0.5, rx: 5.0, ry: 5.7 };
 
-    // Subtle darker-red eye-socket contour
-    ctx.fillStyle = "rgba(153, 27, 27, 0.45)";
+    // Subtle eye-socket contour
+    ctx.fillStyle = birdPalette.socket;
     ctx.beginPath();
     ctx.ellipse(cx + 7.5, eyeY + 0.5, 13.5, 7.8, -0.04, 0, Math.PI * 2);
     ctx.fill();
@@ -2677,14 +4597,115 @@
     ctx.fill();
 
     ctx.restore();
+
+    // Active hero bird queue number badge in Merge PDF mode
+    if (
+      currentMode === "merge-pdf" &&
+      state.birdQueue.length > 0 &&
+      state.mergedCount < state.birdQueue.length &&
+      state.gameState !== GAME_STATES.CONVERTING &&
+      state.gameState !== GAME_STATES.CONVERTED
+    ) {
+      const badgeY = char.y - (2 * R + 13 - idleBob + jumpOffset) * charScale;
+      drawBirdNumberBadge(cx, badgeY, String(state.mergedCount + 1), "#D97706");
+    }
+
     ctx.restore();
+  }
+
+  function drawBirdNumberBadge(bx, by, label, accentColor) {
+    ctx.save();
+    ctx.fillStyle = "#0F172A";
+    ctx.beginPath();
+    ctx.arc(bx, by, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = accentColor || "#F59E0B";
+    ctx.stroke();
+    ctx.fillStyle = "#F8FAFC";
+    ctx.font = '700 9.5px "JetBrains Mono", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, bx, by + 0.5);
+    ctx.restore();
+  }
+
+  function drawQueuedMergeBirds(nowSec) {
+    const startIdx = state.mergedCount + 1;
+    const total = state.birdQueue.length;
+    if (startIdx >= total) return;
+
+    const remaining = total - startIdx;
+    const sc = state.uiScale || 1;
+    const pad = state.launchpad;
+    const rightMostX = state.character.x - 30 * sc;
+    const leftBoundX = Math.max(14, pad.x - 24 * sc);
+    const span = Math.max(20, rightMostX - leftBoundX);
+    const step = clamp(span / Math.max(1, remaining), 11 * sc, 24 * sc);
+    const miniR = 10.5;
+    const scaledMiniR = miniR * sc;
+
+    // Draw back-to-front so rightmost sits cleanly forward
+    for (let offset = remaining - 1; offset >= 0; offset--) {
+      const birdNumber = startIdx + offset + 1;
+      const mx = rightMostX - offset * step;
+      const hop = Math.abs(Math.sin(nowSec * 3.1 + offset * 0.9)) * 2.2 * sc;
+      const my = pad.y - scaledMiniR - hop;
+
+      ctx.save();
+      ctx.shadowBlur = 0;
+      ctx.translate(mx, my);
+      ctx.scale(sc, sc);
+      ctx.translate(-mx, -my);
+
+      // Mini tail
+      ctx.fillStyle = "#18181B";
+      ctx.beginPath();
+      ctx.moveTo(mx - miniR + 2, my);
+      ctx.lineTo(mx - miniR - 6, my - 3);
+      ctx.lineTo(mx - miniR - 5, my + 3);
+      ctx.closePath();
+      ctx.fill();
+
+      // Round amber body
+      const grad = ctx.createRadialGradient(mx - 3, my - 4, 2, mx, my, miniR + 1);
+      grad.addColorStop(0, "#FBBF24");
+      grad.addColorStop(0.6, "#D97706");
+      grad.addColorStop(1, "#B45309");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(mx, my, miniR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Eyes & beak
+      ctx.fillStyle = "#FFFFFF";
+      ctx.beginPath();
+      ctx.arc(mx + 2.5, my - 1, 2.7, 0, Math.PI * 2);
+      ctx.arc(mx + 6.5, my - 1, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#111318";
+      ctx.beginPath();
+      ctx.arc(mx + 3.2, my - 1, 1.1, 0, Math.PI * 2);
+      ctx.arc(mx + 7.1, my - 1, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#F59E0B";
+      ctx.beginPath();
+      ctx.moveTo(mx + 3.5, my + 2.5);
+      ctx.lineTo(mx + 10.5, my + 3.5);
+      ctx.lineTo(mx + 4.5, my + 5.5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+      drawBirdNumberBadge(mx, my - scaledMiniR - 10 * sc, String(birdNumber), "#F59E0B");
+    }
   }
 
   function getSlingshotGeometry() {
     const anchor = state.slingshotAnchor;
     const baseY = state.launchpad.y;
-    const isNarrow = state.width < 768;
-    const sc = isNarrow ? 0.88 : 1;
+    const sc = state.uiScale || 1;
 
     return {
       sc,
@@ -2895,21 +4916,21 @@
       const tx =
         !isBack &&
           (state.gameState === GAME_STATES.READY || state.gameState === GAME_STATES.AIMING)
-          ? bandTarget.x - 14
+          ? bandTarget.x - 14 * g.sc
           : bandTarget.x;
       const ty = bandTarget.y;
       const stretch = Math.hypot(tx - fx, ty - fy);
       const tension = clamp(stretch / getEffectiveMaxPull(), 0, 1);
 
       ctx.strokeStyle = "#1C0D05";
-      ctx.lineWidth = Math.max(4.6, 6.8 - tension * 1.4);
+      ctx.lineWidth = Math.max(3.6, (6.8 - tension * 1.4) * g.sc);
       ctx.beginPath();
       ctx.moveTo(fx, fy);
       ctx.lineTo(tx, ty);
       ctx.stroke();
 
       ctx.strokeStyle = "#3E1F0D";
-      ctx.lineWidth = Math.max(3.2, 5.0 - tension * 1.4);
+      ctx.lineWidth = Math.max(2.6, (5.0 - tension * 1.4) * g.sc);
       ctx.beginPath();
       ctx.moveTo(fx, fy);
       ctx.lineTo(tx, ty);
@@ -2922,14 +4943,14 @@
       const ctrlY = isBack ? py + 2 * g.sc : py + 15 * g.sc;
 
       ctx.strokeStyle = "#1C0D05";
-      ctx.lineWidth = 6.8;
+      ctx.lineWidth = Math.max(4.0, 6.8 * g.sc);
       ctx.beginPath();
       ctx.moveTo(fx, fy);
       ctx.quadraticCurveTo(ctrlX, ctrlY, px, py);
       ctx.stroke();
 
       ctx.strokeStyle = "#3E1F0D";
-      ctx.lineWidth = 5.0;
+      ctx.lineWidth = Math.max(3.0, 5.0 * g.sc);
       ctx.beginPath();
       ctx.moveTo(fx, fy);
       ctx.quadraticCurveTo(ctrlX, ctrlY, px, py);
@@ -2963,6 +4984,7 @@
           : 0;
       ctx.save();
       ctx.translate(p.x, p.y);
+      ctx.scale(g.sc, g.sc);
       ctx.rotate(pullAngle);
 
       drawRoundedRect(-21, -13, 12, 28, 4);
@@ -2990,11 +5012,12 @@
   function drawTrajectoryArc() {
     if (state.gameState !== GAME_STATES.AIMING) return;
 
+    const pullVectorX = state.aim.pullX - state.slingshotAnchor.x;
     const pullDist = Math.hypot(
-      state.slingshotAnchor.x - state.aim.pullX,
+      pullVectorX,
       state.slingshotAnchor.y - state.aim.pullY
     );
-    if (pullDist < PHYSICS.MIN_PULL_DISTANCE) return;
+    if (pullDist < PHYSICS.MIN_PULL_DISTANCE || pullVectorX >= -12) return;
 
     const points = computeTrajectoryPoints();
     if (points.length < 2) return;
@@ -3046,7 +5069,7 @@
       ctx.globalAlpha = fade;
 
       if (isCharcoal) {
-        ctx.strokeStyle = "#334155";
+        ctx.strokeStyle = state.isNightSky ? "#94A3B8" : "#334155";
         ctx.lineWidth = 3.6;
         ctx.beginPath();
         ctx.moveTo(pStart.x, pStart.y);
@@ -3054,7 +5077,7 @@
         ctx.stroke();
       } else {
         // Crisp white dashed highlight with subtle dark outline for sky readability
-        ctx.strokeStyle = "rgba(51, 65, 85, 0.55)";
+        ctx.strokeStyle = state.isNightSky ? "rgba(15, 23, 42, 0.7)" : "rgba(51, 65, 85, 0.55)";
         ctx.lineWidth = 4.6;
         ctx.beginPath();
         ctx.moveTo(pStart.x, pStart.y);
@@ -3093,6 +5116,7 @@
     }
 
     const p = state.projectile;
+    const sc = state.uiScale || 1;
 
     // Fading flight motion trail
     if (state.gameState === GAME_STATES.FLYING && p.trail.length > 1) {
@@ -3100,7 +5124,7 @@
       for (let i = 1; i < p.trail.length; i++) {
         const t = i / p.trail.length;
         ctx.strokeStyle = `rgba(239, 68, 68, ${(t * 0.48).toFixed(3)})`;
-        ctx.lineWidth = Math.max(1.5, t * 7);
+        ctx.lineWidth = Math.max(1.5, t * 7 * sc);
         ctx.lineCap = "round";
         ctx.beginPath();
         ctx.moveTo(p.trail[i - 1].x, p.trail[i - 1].y);
@@ -3110,40 +5134,60 @@
       ctx.restore();
     }
 
-    // Ready-to-aim subtle dashed ring
+    // Gentle idle bobbing offset when bird is loaded and ready to pull
+    const readyBob = state.gameState === GAME_STATES.READY ? Math.sin(nowSec * 3.2) * 2.5 * sc : 0;
+    const drawY = p.y + readyBob;
+
+    // Ready-to-aim pulsing dashed ring
     if (state.gameState === GAME_STATES.READY) {
+      const ringPulse = 0.5 + 0.5 * Math.sin(nowSec * 3.8);
+      const isHoverProj = state.hoverTarget === "projectile";
+      const ringAlpha = isHoverProj ? 0.92 : 0.42 + ringPulse * 0.42;
+      const ringRadius = (29 + ringPulse * 4.5) * sc;
+
       ctx.save();
-      ctx.strokeStyle = "rgba(51, 65, 85, 0.5)";
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = state.isNightSky
+        ? `rgba(186, 230, 253, ${ringAlpha.toFixed(2)})`
+        : isHoverProj
+          ? `rgba(29, 78, 216, ${ringAlpha.toFixed(2)})`
+          : `rgba(15, 23, 42, ${ringAlpha.toFixed(2)})`;
+      ctx.lineWidth = isHoverProj ? 2.2 : 1.6;
+      ctx.setLineDash([5, 4]);
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 30, 0, Math.PI * 2);
+      ctx.arc(p.x, drawY, ringRadius, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
 
       if (!state.hasDraggedOnce) {
-        // Subtle animated pull-back arrow + "Drag back to aim" hint until first drag
-        const slide = (Math.sin(performance.now() * 0.0045) + 1) * 0.5;
-        const arrowStartX = p.x - 16 - slide * 14;
-        const arrowStartY = p.y + 4 + slide * 6;
-        const arrowEndX = arrowStartX - 24;
-        const arrowEndY = arrowStartY + 10;
+        // Animated dotted pull-back aim guide behind the slingshot pouch until drag starts
+        const pulse = (Math.sin(nowSec * 4.5) + 1) * 0.5;
+        const guideStartX = p.x - 16 * sc;
+        const guideStartY = drawY + 4 * sc;
+        const guideEndX = p.x - (78 + pulse * 10) * sc;
+        const guideEndY = drawY + (30 + pulse * 4) * sc;
 
         ctx.save();
-        ctx.strokeStyle = "rgba(15, 23, 42, 0.78)";
-        ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = state.isNightSky
+          ? "rgba(226, 232, 240, 0.88)"
+          : "rgba(15, 23, 42, 0.78)";
+        ctx.fillStyle = state.isNightSky
+          ? "rgba(226, 232, 240, 0.88)"
+          : "rgba(15, 23, 42, 0.78)";
+        ctx.lineWidth = 2.6;
         ctx.lineCap = "round";
+        ctx.setLineDash([4, 6]);
+        ctx.lineDashOffset = -(nowSec * 36);
         ctx.beginPath();
-        ctx.moveTo(arrowStartX, arrowStartY);
-        ctx.lineTo(arrowEndX, arrowEndY);
+        ctx.moveTo(guideStartX, guideStartY);
+        ctx.lineTo(guideEndX, guideEndY);
         ctx.stroke();
+        ctx.setLineDash([]);
 
-        const angle = Math.atan2(arrowEndY - arrowStartY, arrowEndX - arrowStartX);
+        const angle = Math.atan2(guideEndY - guideStartY, guideEndX - guideStartX);
         ctx.beginPath();
-        ctx.moveTo(arrowEndX, arrowEndY);
-        ctx.lineTo(arrowEndX - 8 * Math.cos(angle - 0.5), arrowEndY - 8 * Math.sin(angle - 0.5));
-        ctx.lineTo(arrowEndX - 8 * Math.cos(angle + 0.5), arrowEndY - 8 * Math.sin(angle + 0.5));
+        ctx.moveTo(guideEndX, guideEndY);
+        ctx.lineTo(guideEndX - 8 * Math.cos(angle - 0.5), guideEndY - 8 * Math.sin(angle - 0.5));
+        ctx.lineTo(guideEndX - 8 * Math.cos(angle + 0.5), guideEndY - 8 * Math.sin(angle + 0.5));
         ctx.closePath();
         ctx.fill();
 
@@ -3151,9 +5195,9 @@
         ctx.font = '600 11px "Inter", sans-serif';
         const cw = ctx.measureText(cueText).width + 16;
         const cxCue = clamp(state.slingshotAnchor.x - cw / 2, 8, state.width - cw - 8);
-        const cyCue = Math.max(8, state.slingshotAnchor.y - 56);
+        const cyCue = Math.max(8, state.slingshotAnchor.y - 56 * sc);
         drawRoundedRect(cxCue, cyCue, cw, 20, 999);
-        ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
+        ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
         ctx.fill();
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
@@ -3166,9 +5210,9 @@
     // Render flat matte crimson/brick-red PDF card projectile (#b91c1c, zero glow)
     ctx.save();
     ctx.shadowBlur = 0;
-    ctx.translate(p.x, p.y);
+    ctx.translate(p.x, drawY);
     ctx.rotate(p.rotation);
-    ctx.scale(p.scale, p.scale);
+    ctx.scale(p.scale * sc, p.scale * sc);
 
     const w = 34;
     const h = 42;
@@ -3187,11 +5231,28 @@
     ctx.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + 5, -h / 2);
     ctx.closePath();
 
-    ctx.fillStyle = THEME.CORAL;
+    const cardPaletteMap = {
+      "docx-to-pdf": { body: "#1D4ED8", fold: "#93C5FD", label: "DOCX" },
+      "pptx-to-pdf": { body: "#EA580C", fold: "#FED7AA", label: "PPTX" },
+      "compress-pdf": { body: "#059669", fold: "#A7F3D0", label: "PDF" },
+      "merge-pdf": { body: "#D97706", fold: "#FDE68A", label: "PDF" },
+      "pdf-to-img": { body: "#4F46E5", fold: "#C7D2FE", label: "PDF" },
+      "img-to-pdf": { body: "#0891B2", fold: "#A5F3FC", label: "IMG" },
+    };
+    const cardPalette = cardPaletteMap[currentMode] || {
+      body: THEME.CORAL,
+      fold: "#fee2e2",
+      label: "PDF",
+    };
+    const cardBodyColor = cardPalette.body;
+    const cardFoldColor = cardPalette.fold;
+    const cardLabelText = cardPalette.label;
+
+    ctx.fillStyle = cardBodyColor;
     ctx.fill();
 
     ctx.lineWidth = 1;
-    ctx.strokeStyle = THEME.CORAL;
+    ctx.strokeStyle = cardBodyColor;
     ctx.stroke();
 
     // Dog-ear fold corner
@@ -3200,15 +5261,15 @@
     ctx.lineTo(w / 2 - fold, -h / 2 + fold);
     ctx.lineTo(w / 2, -h / 2 + fold);
     ctx.closePath();
-    ctx.fillStyle = "#fee2e2";
+    ctx.fillStyle = cardFoldColor;
     ctx.fill();
 
-    // Crisp "PDF" badge text
+    // Crisp badge text
     ctx.fillStyle = "#ffffff";
-    ctx.font = '800 11.5px "Space Grotesk", "Inter", sans-serif';
+    ctx.font = `800 ${cardLabelText.length > 3 ? 9.5 : 11.5}px "Space Grotesk", "Inter", sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("PDF", 0, 2);
+    ctx.fillText(cardLabelText, 0, 2);
 
     // Subtle document rule lines beneath label
     ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
@@ -3250,30 +5311,12 @@
     ctx.save();
     ctx.shadowBlur = 0;
 
-    // Downward arrow hovering above the crate
-    if (!isConverted) {
-      const bobOffset = Math.sin(nowSec * 4.2) * 7;
-      const pulseAlpha = 0.85 + 0.15 * Math.sin(nowSec * 4.2);
-      const arrowY = box.y - 34 + bobOffset;
-
-      ctx.save();
-      ctx.globalAlpha = pulseAlpha;
-      ctx.fillStyle = "#1D4ED8";
-      ctx.strokeStyle = "#0F172A";
-      ctx.lineWidth = 1.5;
-
-      ctx.beginPath();
-      ctx.moveTo(cx - 6, arrowY - 20);
-      ctx.lineTo(cx + 6, arrowY - 20);
-      ctx.lineTo(cx + 6, arrowY - 4);
-      ctx.lineTo(cx + 15, arrowY - 4);
-      ctx.lineTo(cx, arrowY + 13);
-      ctx.lineTo(cx - 15, arrowY - 4);
-      ctx.lineTo(cx - 6, arrowY - 4);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+    // Intermediate Merge PDF crate shake reaction on each hit
+    if (state.crateReaction && state.crateReaction.shakeTimer > 0) {
+      const shakeFade = clamp(state.crateReaction.shakeTimer / 0.48, 0, 1);
+      const sx = Math.sin(nowSec * 62) * 5.5 * shakeFade;
+      const sy = Math.cos(nowSec * 48) * 3.0 * shakeFade;
+      ctx.translate(sx, sy);
     }
 
     // 1. Crate Body: Warm oak/amber wood fill (#D97706)
@@ -3345,50 +5388,81 @@
       ctx.fill();
     }
 
-    // 2. Center Label Plate: Clean off-white paper/parchment plaque (#F8FAFC)
-    const padX = box.width < 140 ? 12 : 16;
-    const padY = box.height < 110 ? 12 : 14;
-    const plaqueX = box.x + padX;
-    const plaqueY = box.y + padY;
-    const plaqueW = box.width - padX * 2;
-    const plaqueH = box.height - padY * 2;
+    // 2. Inner White Target Card bounds strictly framed inside the 4 wooden borders
+    const padX = box.width < 140 ? 11 : 15;
+    const padY = box.height < 110 ? 9 : 10;
+    const innerX = box.x + padX;
+    const innerY = box.y + padY;
+    const innerW = box.width - padX * 2;
+    const innerH = box.height - padY * 2;
+    const innerCenterX = innerX + innerW / 2;
 
-    drawRoundedRect(plaqueX, plaqueY, plaqueW, plaqueH, 6);
-    ctx.fillStyle = "#F8FAFC";
+    drawRoundedRect(innerX, innerY, innerW, innerH, 6);
+    ctx.fillStyle = "#FFFFFF";
     ctx.fill();
     ctx.strokeStyle = "#CBD5E1";
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    // Small pin/tack dots in the 4 corners of the parchment plaque
+    // Small pin/tack dots in the 4 corners of the inner card
     ctx.fillStyle = "#64748B";
     [
-      [plaqueX + 6, plaqueY + 6],
-      [plaqueX + plaqueW - 6, plaqueY + 6],
-      [plaqueX + 6, plaqueY + plaqueH - 6],
-      [plaqueX + plaqueW - 6, plaqueY + plaqueH - 6],
+      [innerX + 6, innerY + 6],
+      [innerX + innerW - 6, innerY + 6],
+      [innerX + 6, innerY + innerH - 6],
+      [innerX + innerW - 6, innerY + innerH - 6],
     ].forEach(([px, py]) => {
       ctx.beginPath();
-      ctx.arc(px, py, 1.6, 0, Math.PI * 2);
+      ctx.arc(px, py, 1.5, 0, Math.PI * 2);
       ctx.fill();
     });
 
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
+    const isWordToPdf = currentMode === "docx-to-pdf";
+    const isPdfToPpt = currentMode === "pdf-to-pptx";
+    const isPptToPdf = currentMode === "pptx-to-pdf";
+    const isCompressPdf = currentMode === "compress-pdf";
+    const isMergePdf = currentMode === "merge-pdf";
+    const isPdfToImg = currentMode === "pdf-to-img";
+    const isImgToPdf = currentMode === "img-to-pdf";
+
+    const targetMeta = isWordToPdf || isPptToPdf || isImgToPdf
+      ? { heading: "PDF File", accent: "#DC2626" }
+      : isPdfToPpt
+        ? { heading: "PowerPoint", accent: "#EA580C" }
+        : isCompressPdf
+          ? { heading: "Compressed", accent: "#059669" }
+          : isMergePdf
+            ? { heading: "Merged PDF", accent: "#D97706" }
+            : isPdfToImg
+              ? { heading: "PNG Images", accent: "#4F46E5" }
+              : { heading: "Word Doc", accent: "#1D4ED8" };
+    const targetHeading = targetMeta.heading;
+    const targetAccent = targetMeta.accent;
+
     if (isConverting) {
-      ctx.font = `700 ${box.width < 140 ? 12 : 13.5}px "Space Grotesk", "Inter", sans-serif`;
+      ctx.font = `700 ${box.width < 140 ? 12 : 14}px "Inter", sans-serif`;
       ctx.fillStyle = "#0F172A";
-      ctx.fillText("Document", cx, plaqueY + 18);
+      ctx.fillText(targetHeading, innerCenterX, innerY + 18, innerW - 14);
 
-      ctx.fillStyle = "#334155";
-      ctx.font = '600 12px "Inter", sans-serif';
-      ctx.fillText(state.conversionStatusText, cx, plaqueY + plaqueH * 0.5);
+      const pillText = state.conversionStatusText || "Converting...";
+      ctx.font = `600 ${box.width < 140 ? 10 : 11}px "Inter", sans-serif`;
+      const pillW = Math.min(innerW - 10, Math.max(84, ctx.measureText(pillText).width + 18));
+      const pillH = 22;
+      const pillX = innerCenterX - pillW / 2;
+      const pillY = innerY + innerH * 0.49 - pillH / 2;
+      drawRoundedRect(pillX, pillY, pillW, pillH, 999);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
+      ctx.fill();
+      ctx.fillStyle = "#F8FAFC";
+      ctx.fillText(pillText, innerCenterX, pillY + pillH / 2 + 0.5, pillW - 12);
 
-      const barW = plaqueW - 24;
+      const barW = innerW - 24;
       const barH = 9;
-      const barX = plaqueX + 12;
-      const barY = plaqueY + plaqueH - 24;
+      const barX = innerX + 12;
+      const barY = innerY + innerH - 22;
 
       drawRoundedRect(barX, barY, barW, barH, 999);
       ctx.fillStyle = "#E2E8F0";
@@ -3396,66 +5470,167 @@
 
       const fillW = Math.max(8, barW * clamp(state.conversionProgress, 0, 1));
       drawRoundedRect(barX, barY, fillW, barH, 999);
-      ctx.fillStyle = "#1D4ED8";
+      ctx.fillStyle = targetAccent;
       ctx.fill();
 
       ctx.fillStyle = "#475569";
       ctx.font = '600 9.5px "JetBrains Mono", monospace';
-      ctx.fillText(`${Math.round(state.conversionProgress * 100)}%`, cx, plaqueY + plaqueH - 8);
+      ctx.fillText(`${Math.round(state.conversionProgress * 100)}%`, innerCenterX, innerY + innerH - 7);
     } else if (isConverted) {
-      ctx.font = '700 14px "Space Grotesk", "Inter", sans-serif';
-      ctx.fillStyle = "#1D4ED8";
-      ctx.fillText("Converted!", cx, plaqueY + 18);
+      const compactConv = box.width < 140;
+      ctx.font = compactConv ? '700 12.5px "Inter", sans-serif' : '700 15px "Inter", sans-serif';
+      ctx.fillStyle = targetAccent;
+      ctx.fillText(isMergePdf ? "Merged!" : "Converted!", innerCenterX, innerY + (compactConv ? 15 : 20), innerW - 10);
     } else {
       const compact = box.width < 140;
+      const headingY = innerY + (compact ? 18 : 22);
       ctx.fillStyle = "#0F172A";
-      ctx.font = `700 ${compact ? 14 : 16.5}px "Space Grotesk", "Inter", sans-serif`;
-      ctx.fillText("Document", cx, plaqueY + plaqueH * 0.27);
+      ctx.font = compact ? '700 13.5px "Inter", sans-serif' : '700 17px "Inter", sans-serif';
+      ctx.fillText(targetHeading, innerCenterX, headingY, innerW - 14);
 
-      // Crisp Word-blue vector document page symbol (#1D4ED8) with dog-ear fold
-      const docW = compact ? 23 : 28;
-      const docH = compact ? 28 : 34;
-      const docX = cx - docW / 2;
-      const docY = plaqueY + plaqueH * 0.67 - docH / 2;
-      const fold = compact ? 6 : 7.5;
-      const cr = 3.5;
+      const hasBottomBadge = isMergePdf || (isImgToPdf && state.imageQueue.length > 0);
+      const topSpacer = compact ? 28 : 34;
+      const bottomSpacer = hasBottomBadge ? 24 : compact ? 6 : 8;
+      const availH = Math.max(24, innerH - topSpacer - bottomSpacer);
+      const availW = Math.max(28, innerW - 20);
+      const maxBox = compact ? 44 : hasBottomBadge ? 52 : 62;
+      const logoCenterX = innerCenterX;
+      const logoCenterY = hasBottomBadge
+        ? innerY + topSpacer + availH / 2
+        : innerY + (compact ? 28 : 34) + (innerH - (compact ? 32 : 38)) / 2;
 
-      ctx.beginPath();
-      ctx.moveTo(docX + cr, docY);
-      ctx.lineTo(docX + docW - fold, docY);
-      ctx.lineTo(docX + docW, docY + fold);
-      ctx.lineTo(docX + docW, docY + docH - cr);
-      ctx.quadraticCurveTo(docX + docW, docY + docH, docX + docW - cr, docY + docH);
-      ctx.lineTo(docX + cr, docY + docH);
-      ctx.quadraticCurveTo(docX, docY + docH, docX, docY + docH - cr);
-      ctx.lineTo(docX, docY + cr);
-      ctx.quadraticCurveTo(docX, docY, docX + cr, docY);
-      ctx.closePath();
-      ctx.fillStyle = "#1D4ED8";
-      ctx.fill();
+      if (isMergePdf) {
+        // Amber (#D97706) stacked-pages vector icon
+        const pageH = Math.min(maxBox * 0.74, availH - 4);
+        const pageW = pageH * 0.78;
+        const baseX = logoCenterX - pageW / 2;
+        const baseY = logoCenterY - pageH / 2;
+        const stackPop = state.crateReaction && state.crateReaction.stackTimer > 0
+          ? Math.sin((state.crateReaction.stackTimer / 0.72) * Math.PI) * 5
+          : 0;
 
-      // Folded top-right dog-ear corner (#93C5FD triangle)
-      ctx.beginPath();
-      ctx.moveTo(docX + docW - fold, docY);
-      ctx.lineTo(docX + docW - fold, docY + fold);
-      ctx.lineTo(docX + docW, docY + fold);
-      ctx.closePath();
-      ctx.fillStyle = "#93C5FD";
-      ctx.fill();
-
-      // Three horizontal white text lines (#FFFFFF, 2px thick, rounded caps)
-      ctx.strokeStyle = "#FFFFFF";
-      ctx.lineWidth = 2;
-      ctx.lineCap = "round";
-      const lineInset = compact ? 5 : 6;
-      const lineYs = [docY + docH * 0.54, docY + docH * 0.69, docY + docH * 0.84];
-      lineYs.forEach((ly, idx) => {
-        const rightEnd = idx === 2 ? docX + docW - lineInset - 4 : docX + docW - lineInset;
-        ctx.beginPath();
-        ctx.moveTo(docX + lineInset, ly);
-        ctx.lineTo(rightEnd, ly);
+        // Back page
+        drawRoundedRect(baseX - 5, baseY - 4 - stackPop * 0.6, pageW, pageH, 4);
+        ctx.fillStyle = "#FDE68A";
+        ctx.fill();
+        ctx.strokeStyle = "#B45309";
+        ctx.lineWidth = 1.2;
         ctx.stroke();
-      });
+
+        // Middle page
+        drawRoundedRect(baseX, baseY - 1 - stackPop * 0.3, pageW, pageH, 4);
+        ctx.fillStyle = "#F59E0B";
+        ctx.fill();
+        ctx.strokeStyle = "#B45309";
+        ctx.stroke();
+
+        // Front page
+        drawRoundedRect(baseX + 5, baseY + 3, pageW, pageH, 4);
+        ctx.fillStyle = "#D97706";
+        ctx.fill();
+        ctx.strokeStyle = "#92400E";
+        ctx.stroke();
+
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(baseX + 10, baseY + pageH * 0.38, pageW - 10, 2.2);
+        ctx.fillRect(baseX + 10, baseY + pageH * 0.56, pageW - 14, 2.2);
+      } else if (isPdfToImg) {
+        // Indigo (#4F46E5) crisp picture-frame vector icon
+        const frameH = Math.min(maxBox * 0.76, availH - 2);
+        const frameW = frameH * 1.18;
+        const fx = logoCenterX - frameW / 2;
+        const fy = logoCenterY - frameH / 2;
+
+        drawRoundedRect(fx, fy, frameW, frameH, 6);
+        ctx.fillStyle = "#4F46E5";
+        ctx.fill();
+        ctx.strokeStyle = "#312E81";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Inner canvas matte
+        drawRoundedRect(fx + 4, fy + 4, frameW - 8, frameH - 8, 3);
+        ctx.fillStyle = "#E0E7FF";
+        ctx.fill();
+
+        // Mountain silhouette inside frame
+        ctx.fillStyle = "#6366F1";
+        ctx.beginPath();
+        ctx.moveTo(fx + 5, fy + frameH - 5);
+        ctx.lineTo(fx + frameW * 0.34, fy + frameH * 0.42);
+        ctx.lineTo(fx + frameW * 0.58, fy + frameH * 0.72);
+        ctx.lineTo(fx + frameW * 0.76, fy + frameH * 0.50);
+        ctx.lineTo(fx + frameW - 5, fy + frameH - 5);
+        ctx.closePath();
+        ctx.fill();
+
+        // Sun dot
+        ctx.fillStyle = "#F59E0B";
+        ctx.beginPath();
+        ctx.arc(fx + frameW * 0.74, fy + frameH * 0.28, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const crateLogo = isCompressPdf
+          ? compressLogoImg
+          : isPdfToPpt
+            ? pptLogoImg
+            : isWordToPdf || isPptToPdf || isImgToPdf
+              ? pdfLogoImg
+              : wordLogoImg;
+
+        if (crateLogo.complete && crateLogo.naturalWidth > 0) {
+          const scale = Math.min(
+            maxBox / crateLogo.naturalWidth,
+            maxBox / crateLogo.naturalHeight,
+            availW / crateLogo.naturalWidth,
+            availH / crateLogo.naturalHeight
+          );
+          const drawW = crateLogo.naturalWidth * scale;
+          const drawH = crateLogo.naturalHeight * scale;
+          const iconX = logoCenterX - drawW / 2;
+          const iconY = logoCenterY - drawH / 2;
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(crateLogo, iconX, iconY, drawW, drawH);
+        } else {
+          const docH = Math.min(maxBox * 0.65, availH);
+          const docW = docH * 0.82;
+          const docX = logoCenterX - docW / 2;
+          const docY = logoCenterY - docH / 2;
+          drawRoundedRect(docX, docY, docW, docH, 4);
+          ctx.fillStyle = targetAccent;
+          ctx.fill();
+        }
+      }
+
+      // Live progress / queue count badge inside crate card
+      if (isMergePdf) {
+        const totalQueue = state.birdQueue.length;
+        const mergeBadge = `${state.mergedCount} / ${totalQueue} Merged`;
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        const bw = Math.min(innerW - 12, Math.max(76, ctx.measureText(mergeBadge).width + 14));
+        const bh = 16;
+        const bxBadge = logoCenterX - bw / 2;
+        const byBadge = innerY + innerH - bh - 4;
+        drawRoundedRect(bxBadge, byBadge, bw, bh, 999);
+        ctx.fillStyle = totalQueue > 0 && state.mergedCount > 0 ? "#D97706" : "#0F172A";
+        ctx.fill();
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillText(mergeBadge, logoCenterX, byBadge + bh / 2 + 0.5, bw - 8);
+      } else if (isImgToPdf && state.imageQueue.length > 0) {
+        const imgCount = state.imageQueue.length;
+        const imgBadge = `${imgCount} ${imgCount === 1 ? "Image" : "Images"}`;
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        const bw = Math.min(innerW - 12, Math.max(66, ctx.measureText(imgBadge).width + 14));
+        const bh = 16;
+        const bxBadge = logoCenterX - bw / 2;
+        const byBadge = innerY + innerH - bh - 4;
+        drawRoundedRect(bxBadge, byBadge, bw, bh, 999);
+        ctx.fillStyle = "#0891B2";
+        ctx.fill();
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillText(imgBadge, logoCenterX, byBadge + bh / 2 + 0.5, bw - 8);
+      }
     }
 
     ctx.restore();
@@ -3667,7 +5842,7 @@
   function drawForegroundGrass(nowMs) {
     if (!state.grassBlades.length) return;
 
-    const baseY = state.height + 2;
+    const baseY = state.height + 16;
     ctx.save();
     ctx.shadowBlur = 0;
 
@@ -3683,7 +5858,9 @@
         const ctrlX = blade.x + blade.lean * 0.45 + sway * 0.38;
         const ctrlY = baseY - blade.height * 0.55;
 
-        ctx.fillStyle = blade.color;
+        ctx.fillStyle = state.isNightSky
+          ? (blade.layer === 0 ? "#14532D" : "#166534")
+          : blade.color;
         ctx.beginPath();
         ctx.moveTo(blade.x - halfW, baseY);
         ctx.quadraticCurveTo(ctrlX - halfW * 0.35, ctrlY, tipX, tipY);
@@ -3751,10 +5928,20 @@
       if (alpha <= 0) continue;
 
       ctx.save();
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = pt.isDust ? alpha * 0.58 : alpha;
       ctx.fillStyle = pt.color;
       ctx.translate(pt.x, pt.y);
-      if (pt.isShard) {
+      if (pt.isPlank) {
+        ctx.rotate(pt.rotation);
+        const pw = pt.plankW || pt.size;
+        const ph = pt.plankH || Math.max(4, pt.size * 0.35);
+        ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+        ctx.strokeStyle = "#451A03";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(-pw / 2, -ph / 2, pw, ph);
+        ctx.fillStyle = "rgba(254, 243, 199, 0.32)";
+        ctx.fillRect(-pw / 2 + 2, -ph / 2 + 1, pw - 4, 1.3);
+      } else if (pt.isShard) {
         ctx.rotate(pt.rotation);
         ctx.beginPath();
         ctx.moveTo(0, -pt.size * 0.65);
@@ -3773,7 +5960,31 @@
       ctx.restore();
     }
 
+    drawScorePopups();
     ctx.restore();
+  }
+
+  function drawScorePopups() {
+    for (const pop of state.scorePopups) {
+      const t = pop.life / Math.max(0.01, pop.maxLife);
+      const alpha = t < 0.12 ? t / 0.12 : t > 0.7 ? (1 - t) / 0.3 : 1;
+      const scale = t < 0.16 ? 0.65 + (t / 0.16) * 0.48 : 1.0;
+
+      ctx.save();
+      ctx.globalAlpha = clamp(alpha, 0, 1);
+      ctx.translate(pop.x, pop.y);
+      ctx.scale(scale, scale);
+      ctx.font = '800 18px "Space Grotesk", "Inter", sans-serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#0F172A";
+      ctx.strokeText(pop.text, 0, 0);
+      ctx.fillStyle = pop.color || "#FBBF24";
+      ctx.fillText(pop.text, 0, 0);
+      ctx.restore();
+    }
   }
 
   function drawFloatingNotice() {
@@ -3856,13 +6067,21 @@
 
   function update(dt) {
     updateSkyDetails(dt);
-    // Dynamic bird mood timer
+    // Dynamic bird mood timer & crate reaction decay
+    if (state.crateReaction) {
+      if (state.crateReaction.shakeTimer > 0) {
+        state.crateReaction.shakeTimer = Math.max(0, state.crateReaction.shakeTimer - dt);
+      }
+      if (state.crateReaction.stackTimer > 0) {
+        state.crateReaction.stackTimer = Math.max(0, state.crateReaction.stackTimer - dt);
+      }
+    }
     if (state.birdReaction.mood !== "IDLE") {
       state.birdReaction.timer += dt;
       if (
         state.birdReaction.mood === "CELEBRATING" &&
-        state.gameState === GAME_STATES.CONVERTED &&
-        state.birdReaction.timer > 2.6
+        ((state.gameState === GAME_STATES.CONVERTED && state.birdReaction.timer > 2.6) ||
+          (state.gameState === GAME_STATES.READY && state.birdReaction.timer > 0.9))
       ) {
         state.birdReaction = { mood: "IDLE", timer: 0 };
       }
@@ -3940,7 +6159,7 @@
       }
     }
 
-    // Particles
+    // Particles & expanding dust
     for (let i = state.particles.length - 1; i >= 0; i--) {
       const pt = state.particles[i];
       pt.life += dt;
@@ -3948,12 +6167,32 @@
         state.particles.splice(i, 1);
         continue;
       }
+      if (pt.growRate) {
+        pt.size += pt.growRate * dt;
+      }
       pt.vy += pt.gravity * dt;
       pt.vx *= Math.pow(pt.drag, dt * 60);
       pt.vy *= Math.pow(pt.drag, dt * 60);
       pt.x += pt.vx * dt;
       pt.y += pt.vy * dt;
       pt.rotation += pt.rotSpeed * dt;
+    }
+
+    // Floating score popups
+    for (let i = state.scorePopups.length - 1; i >= 0; i--) {
+      const pop = state.scorePopups[i];
+      pop.life += dt;
+      if (pop.life >= pop.maxLife) {
+        state.scorePopups.splice(i, 1);
+        continue;
+      }
+      pop.y += pop.vy * dt;
+      pop.vy *= Math.pow(0.95, dt * 60);
+    }
+
+    // Camera screen shake decay
+    if (state.cameraShake && state.cameraShake.timer > 0) {
+      state.cameraShake.timer = Math.max(0, state.cameraShake.timer - dt);
     }
 
     // Shockwaves
@@ -3977,15 +6216,23 @@
 
   function render(nowMs) {
     const nowSec = nowMs * 0.001;
+    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
     ctx.save();
-    ctx.scale(state.dpr, state.dpr);
     ctx.shadowBlur = 0;
+
+    if (state.cameraShake && state.cameraShake.timer > 0) {
+      const ratio = state.cameraShake.timer / Math.max(0.01, state.cameraShake.duration);
+      const amp = state.cameraShake.intensity * ratio * ratio;
+      const sx = (Math.sin(nowSec * 92) + Math.cos(nowSec * 67) * 0.5) * amp;
+      const sy = (Math.cos(nowSec * 84) + Math.sin(nowSec * 58) * 0.5) * amp;
+      ctx.translate(sx, sy);
+    }
 
     drawBackground(nowSec);
     drawSkyDetails(nowSec);
     drawLaunchpad(nowSec);
-    drawTargetBox(nowSec);
     drawFortress(nowSec);
+    drawTargetBox(nowSec);
     drawTrajectoryArc();
     drawCharacterAndSlingshotBack(nowSec);
     drawPdfProjectile(nowSec);
@@ -4010,20 +6257,18 @@
    * 12. INITIALIZATION
    * ============================================================================ */
 
-  let resizeDebounceTimer = null;
-  function handleDebouncedResize() {
-    if (resizeDebounceTimer) clearTimeout(resizeDebounceTimer);
-    resizeDebounceTimer = setTimeout(() => {
-      resizeDebounceTimer = null;
-      resizeCanvas();
-    }, 120);
+  function handleImmediateResize() {
+    resizeCanvas();
+    render(performance.now());
   }
 
+  syncScoreHudUI(false);
+  showDefaultHint();
   initAmbientStars();
   pickRandomFortressPreset();
   resizeCanvas();
   initSkyDetails();
-  window.addEventListener("resize", handleDebouncedResize);
-  window.addEventListener("orientationchange", handleDebouncedResize);
+  window.addEventListener("resize", handleImmediateResize);
+  window.addEventListener("orientationchange", handleImmediateResize);
   requestAnimationFrame(loop);
 })();
